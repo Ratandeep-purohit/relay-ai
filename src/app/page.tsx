@@ -3,7 +3,6 @@
 import { useState } from "react";
 import {
   Activity,
-  ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
   Bell,
@@ -15,10 +14,8 @@ import {
   Command,
   FileCheck2,
   GitBranch,
-  Inbox,
   LayoutDashboard,
   ListChecks,
-  Plus,
   Search,
   Settings2,
   ShieldCheck,
