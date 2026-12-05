@@ -9,6 +9,14 @@ export interface ExecutionOrderResult extends DependencyResult {
   steps: WorkflowStep[];
 }
 
+export function removeWorkflowStep(steps: WorkflowStep[], stepId: string): WorkflowStep[] {
+  return steps.filter((step) => step.id !== stepId).map((step, index) => ({
+    ...step,
+    order: index + 1,
+    dependsOn: (step.dependsOn ?? []).filter((dependencyId) => dependencyId !== stepId),
+  }));
+}
+
 export function validateDependencyGraph(steps: WorkflowStep[]): DependencyResult {
   const errors: string[] = [];
   const stepIds = new Set(steps.map((step) => step.id));

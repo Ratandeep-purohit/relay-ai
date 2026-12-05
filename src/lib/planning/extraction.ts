@@ -18,6 +18,9 @@ export interface ActionIntent {
   phrase: string;
   target: string;
   source: "user" | "confirmed";
+  roleHint?: DetectedRole;
+  roleAmbiguous?: boolean;
+  condition?: string;
   unresolved?: boolean;
 }
 
@@ -27,18 +30,18 @@ interface ActionRule {
 }
 
 const actionRules: ActionRule[] = [
-  { actionType: "capture_information", pattern: /\b(captur(?:e|es|ed|ing)|collect(?:s|ed|ing)?|gather(?:s|ed|ing)?|obtain(?:s|ed|ing)?|(?<!order )record(?:s|ed|ing)?)\b/i },
+  { actionType: "capture_information", pattern: /\b(captur(?:e|es|ed|ing)|collect(?:s|ed|ing)?|gather(?:s|ed|ing)?|obtain(?:s|ed|ing)?)\b|\brecord(?:s|ed|ing)?\s+(?:(?:the|a|an|their|customer|employee|vendor|quotation|order)\s+)*(?:details|requirements|information|request|response|result|notes|preferences|contact data)\b/i },
   { actionType: "schedule_follow_up", pattern: /\b(schedul\w*|arrang\w*|book\w*|plan\w*)\b(?=.{0,100}\b(follow[- ]?up|check[- ]?in|call|meeting|reminder)\b)|\bfollow[- ]?up\b/i },
-  { actionType: "create_task", pattern: /\b(creat\w*|open\w*|rais\w*|log\w*)\s+(?:(?:a|an|the)\s+)?(?:(?:sales|support|follow[- ]up|onboarding)\s+)?(tasks?|tickets?|cases?|work items?)\b/i },
-  { actionType: "extract_data", pattern: /\b(extract\w*|understand\w*|classif\w*|categor\w*|analys\w*|analyz\w*|review\w*|check\w*(?!-)|verif\w*)\b/i },
+  { actionType: "create_task", pattern: /\b(creat(?:e|es|ed|ing)|open(?:s|ed|ing)?|rais(?:e|es|ed|ing)|log(?:s|ged|ging))\s+(?:(?:a|an|the)\s+)?(?:(?:sales|support|follow[- ]up|onboarding)\s+)?(tasks?|tickets?|cases?|work items?)\b/i },
+  { actionType: "extract_data", pattern: /\b(extract\w*|understand\w*|classif\w*|categor\w*|analys\w*|analyz\w*|review\w*|check(?:s|ed|ing)?|verif\w*)\b/i },
   { actionType: "assign_owner", pattern: /\b(assign\w*|rout\w*|allocat\w*|delegat\w*)\b/i },
   { actionType: "request_approval", pattern: /\b(?:request\w*|ask\w*|seek\w*|get\w*|obtain\w*|secur\w*)\s+(?:(?:the|a|an)\s+)?(?:(?:manager|lead|owner)(?:['’]s)?\s+)?approval\b|\bapproval\s+(?:from|for)\b/i },
-  { actionType: "send_notification", pattern: /\b(notif\w*|inform\w*)\b|\bsend\w*\s+(?:(?:a|an|the)\s+)?(?:notification|message|email|acknowledg(?:e)?ment|update)\b/i },
+  { actionType: "send_notification", pattern: /\b(notif(?:y|ies|ied|ying)|inform(?:s|ed|ing)?)\b|\bsend\w*\s+(?:(?:a|an|the)\s+)?(?:notification|message|email|acknowledg(?:e)?ment|update)\b/i },
   { actionType: "update_record", pattern: /\b(updat\w*|chang\w*|modif\w*|edit\w*)\b(?=.{0,100}\b(record|profile|order|account|details|crm)\b)/i },
 ];
 
 const actionStarts = "captur\\w*|collect\\w*|gather\\w*|obtain\\w*|record\\w*|extract\\w*|understand\\w*|classif\\w*|categor\\w*|analys\\w*|analyz\\w*|review\\w*|check\\w*|verif\\w*|creat\\w*|open\\w*|rais\\w*|log\\w*|assign\\w*|rout\\w*|allocat\\w*|delegat\\w*|request\\w*|ask\\w*|get\\w*|seek\\w*|secur\\w*|notif\\w*|inform\\w*|send\\w*|schedul\\w*|arrang\\w*|book\\w*|plan\\w*|updat\\w*|chang\\w*|modif\\w*|edit\\w*|ship\\w*|deliver\\w*|refund\\w*|cancel\\w*|delet\\w*|pay\\w*|purchas\\w*|print\\w*|sign\\w*|export\\w*|transfer\\w*|archiv\\w*";
-const splitActions = new RegExp(`[.;,\\n]+|\\bthen\\b|\\band\\s+(?=(?:${actionStarts})\\b)`, "gi");
+const splitActions = new RegExp(`[.;,\\n]+|\\bthen\\b|\\bbut\\s+(?=(?:${actionStarts})\\b)|\\band\\s+(?=(?:${actionStarts})\\b)`, "gi");
 
 const entityRules: Array<{ type: string; label: string; pattern: RegExp }> = [
   { type: "customer", label: "Customer", pattern: /\b(customer|client|buyer)\b/i },
@@ -55,9 +58,9 @@ const roleRules: Array<{ label: string; team: boolean; pattern: RegExp }> = [
   { label: "Sales team", team: true, pattern: /\b(?:sales team|sales operations|sales department)\b/i },
   { label: "Sales representative", team: false, pattern: /\b(?:sales representative|sales rep)\b/i },
   { label: "Sales manager", team: false, pattern: /\bsales manager\b/i },
-  { label: "Support team", team: true, pattern: /\b(?:support team|support operations|customer support)\b/i },
+  { label: "Support team", team: true, pattern: /\b(?:support team|support operations)\b/i },
   { label: "Support representative", team: false, pattern: /\bsupport representative\b/i },
-  { label: "Procurement team", team: true, pattern: /\b(?:procurement team|procurement|purchasing team)\b/i },
+  { label: "Procurement team", team: true, pattern: /\b(?:procurement team|procurement department|purchasing team)\b/i },
   { label: "People operations", team: true, pattern: /\b(?:people operations|human resources|hr)\b/i },
   { label: "Finance team", team: true, pattern: /\bfinance team\b/i },
   { label: "Account manager", team: false, pattern: /\baccount manager\b/i },
@@ -65,9 +68,9 @@ const roleRules: Array<{ label: string; team: boolean; pattern: RegExp }> = [
 ];
 
 const unsupportedRules: Array<{ label: string; pattern: RegExp }> = [
-  { label: "shipping or delivery", pattern: /\b(ship|deliver|dispatch)\b/i },
-  { label: "refund", pattern: /\b(refund|reimburse)\b/i },
-  { label: "payment or purchase", pattern: /\b(pay|purchase|buy)\b/i },
+  { label: "shipping or delivery", pattern: /\b(ship(?:s|ped|ping)?|deliver(?:s|ed|ing)?|dispatch(?:es|ed|ing)?)\s+(?:the|a|an|to|out)\b/i },
+  { label: "refund", pattern: /\b(refund|reimburse)\s+(?:the|a|an|customer|vendor|order)\b/i },
+  { label: "payment or purchase", pattern: /\bpay\s+(?:for|the|an invoice|an order|a deposit|the fee)\b|\b(?:purchase|buy)\s+(?:the|a|an)\s+(?:item|product|order|service)\b/i },
   { label: "cancellation", pattern: /\b(cancel|terminate)\b/i },
   { label: "deletion", pattern: /\b(delete|remove|erase)\b/i },
   { label: "document signing", pattern: /\b(sign|execute a contract)\b/i },
@@ -82,6 +85,11 @@ function subjectAfter(clause: string, match: RegExpExecArray): string {
   return cleanPhrase(tail.replace(/^(?:to|for|about|that|it)\s+/i, ""));
 }
 
+function isNegated(clause: string, actionIndex: number): boolean {
+  const leadIn = clause.slice(0, actionIndex).trim();
+  return /(?:\b(?:do|does|did)\s+not|\bdon['’]t|\bdoesn['’]t|\bdidn['’]t|\bnever|\bnot|\bno\s+need\s+to|\bwithout)\s*$/i.test(leadIn);
+}
+
 function extractSupportedActions(text: string, source: ActionIntent["source"]): ActionIntent[] {
   const found: ActionIntent[] = [];
   for (const clause of text.split(splitActions).map((part) => part.trim()).filter(Boolean)) {
@@ -90,9 +98,21 @@ function extractSupportedActions(text: string, source: ActionIntent["source"]): 
       .filter((entry): entry is { rule: ActionRule; match: RegExpExecArray } => entry.match !== null)
       .sort((left, right) => left.match.index - right.match.index)[0];
     if (!match) continue;
+    if (isNegated(clause, match.match.index)) continue;
     const phrase = cleanPhrase(clause.slice(match.match.index));
     const target = subjectAfter(clause, match.match) || cleanPhrase(phrase.replace(/^(capture|collect|gather|obtain|record|extract|understand|classify|categorize|analyse|analyze|review|check|verify|create|open|raise|log|assign|route|allocate|delegate|request|get|seek|secure|notify|inform|send|schedule|arrange|book|plan|update|change|modify|edit)\b/i, ""));
-    found.push({ actionType: match.rule.actionType, phrase: phrase || match.rule.actionType, target, source });
+    const rolePrefix = clause.slice(0, match.match.index);
+    const roleBeforeMatches = roleRules.filter((rule) => rule.pattern.test(rolePrefix))
+      .filter((rule) => !roleRules.some((other) => other.label !== rule.label && other.label.toLowerCase().includes(rule.label.toLowerCase()) && other.pattern.test(rolePrefix)));
+    const roleBeforeAction = roleBeforeMatches.length === 1 ? roleBeforeMatches[0] : undefined;
+    const rolesInActionPhrase = roleRules.filter((rule) => rule.pattern.test(phrase))
+      .filter((rule) => !roleRules.some((other) => other.label !== rule.label && other.label.toLowerCase().includes(rule.label.toLowerCase()) && other.pattern.test(phrase)));
+    const roleAmbiguous = roleBeforeMatches.length > 1 || (!roleBeforeAction && rolesInActionPhrase.length > 1);
+    found.push({
+      actionType: match.rule.actionType, phrase: phrase || match.rule.actionType, target, source,
+      ...(roleBeforeAction ? { roleHint: { label: roleBeforeAction.label, team: roleBeforeAction.team, source } } : {}),
+      ...(roleAmbiguous ? { roleAmbiguous: true } : {}),
+    });
   }
   return found;
 }
@@ -100,20 +120,55 @@ function extractSupportedActions(text: string, source: ActionIntent["source"]): 
 function extractUnsupportedActions(text: string): ActionIntent[] {
   const unresolved: ActionIntent[] = [];
   for (const clause of text.split(splitActions).map((part) => part.trim()).filter(Boolean)) {
-    if (actionRules.some((rule) => rule.pattern.test(clause))) continue;
-    const unsupported = unsupportedRules.find((rule) => rule.pattern.test(clause));
-    if (unsupported) unresolved.push({ actionType: "generic_action", phrase: cleanPhrase(clause), target: unsupported.label, source: "user", unresolved: true });
+    const supported = actionRules.map((rule) => rule.pattern.exec(clause)).filter((item): item is RegExpExecArray => item !== null)
+      .sort((left, right) => left.index - right.index)[0];
+    if (supported) continue;
+    const unsupported = unsupportedRules.map((rule) => ({ rule, match: rule.pattern.exec(clause) })).find((entry) => entry.match !== null && !isNegated(clause, entry.match.index));
+    if (unsupported) unresolved.push({ actionType: "generic_action", phrase: cleanPhrase(clause), target: cleanPhrase(clause), source: "user", unresolved: true });
   }
   return unresolved;
 }
 
 export function identifyActions(instruction: string, clarificationAnswers: Record<string, string> = {}): ActionIntent[] {
-  const originalActions = extractSupportedActions(instruction, "user");
-  const clarificationActions = Object.entries(clarificationAnswers)
-    .filter(([id, answer]) => id === "unresolved-action" && answer.trim())
-    .flatMap(([, answer]) => extractSupportedActions(answer, "confirmed"));
-  const unsupported = clarificationActions.length ? [] : extractUnsupportedActions(instruction);
-  return [...originalActions, ...clarificationActions, ...unsupported];
+  const condition = /\b(only if|if|unless)\s+([^,.;]+)[,;]\s*[^.;]+/i.exec(instruction);
+  const conditionText = condition ? `${condition[1].toLowerCase()} ${cleanPhrase(condition[2])}` : undefined;
+  const conditionStart = condition?.index ?? -1;
+  const conditionEnd = condition ? instruction.slice(conditionStart).search(/[.;]/) : -1;
+  const conditionalBoundary = condition ? (conditionEnd < 0 ? instruction.length : conditionStart + conditionEnd) : -1;
+  const originalActions = extractSupportedActions(instruction, "user").map((action) => {
+    const actionIndex = instruction.indexOf(action.phrase);
+    return conditionText && actionIndex >= conditionStart && actionIndex <= conditionalBoundary ? { ...action, condition: conditionText } : action;
+  });
+  const unsupported = extractUnsupportedActions(instruction);
+  const answer = clarificationAnswers["unresolved-action"]?.trim();
+  const answerActions = answer ? extractSupportedActions(answer, "confirmed") : [];
+  const answerHasUnsupportedAction = answer ? extractUnsupportedActions(answer).length > 0 : false;
+  const clarificationActions = unsupported.length === 1 && answerActions.length === 1 && !answerHasUnsupportedAction &&
+    clarificationTargetsOverlap(unsupported[0].phrase, answerActions[0].target || answerActions[0].phrase) ? answerActions : [];
+  return [...originalActions, ...clarificationActions, ...(clarificationActions.length ? [] : unsupported)];
+}
+
+function clarificationTargetsOverlap(unresolvedPhrase: string, answerTarget: string): boolean {
+  const ignore = new Set(["that", "this", "with", "from", "into", "then", "when", "customer", "request", "action", "operation", "details"]);
+  const words = (value: string) => normalizeForMatching(value).match(/[a-z0-9]{3,}/g)?.filter((word) => !ignore.has(word)) ?? [];
+  const unresolvedWords = new Set(words(unresolvedPhrase));
+  return words(answerTarget).some((word) => unresolvedWords.has(word));
+}
+
+export function plannerActionIdentity(actionType: WorkflowActionType, target: string): string {
+  const normalizedTarget = normalizeForMatching(target)
+    .replace(/\b(?:the|a|an|their|his|her|its|this|that|to|for|about)\b/g, " ")
+    .replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
+  return `${actionType}:${normalizedTarget || "unspecified"}`;
+}
+
+export function containsNegatedSupportedAction(instruction: string): boolean {
+  for (const clause of instruction.split(splitActions).map((part) => part.trim()).filter(Boolean)) {
+    const match = actionRules.map((rule) => rule.pattern.exec(clause)).filter((item): item is RegExpExecArray => item !== null)
+      .sort((left, right) => left.index - right.index)[0];
+    if (match && isNegated(clause, match.index)) return true;
+  }
+  return false;
 }
 
 export function duplicateActionWarnings(actions: ActionIntent[]): string[] {
@@ -156,5 +211,7 @@ export function extractBusinessObjective(instruction: string, entities: Detected
 }
 
 export function detectedRoleInPhrase(phrase: string, roles: DetectedRole[]): DetectedRole | undefined {
-  return roles.find((role) => new RegExp(role.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(phrase));
+  const matches = roles.filter((role) => new RegExp(role.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(phrase));
+  const specific = matches.filter((role) => !matches.some((other) => other.label !== role.label && other.label.toLowerCase().includes(role.label.toLowerCase())));
+  return specific.length === 1 ? specific[0] : undefined;
 }

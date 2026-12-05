@@ -4,8 +4,9 @@ import {
   type WorkflowPlanningMetadata, type WorkflowStep,
 } from "../workflows";
 import {
-  detectedRoleInPhrase, duplicateActionWarnings, extractBusinessObjective, extractEntities,
+  containsNegatedSupportedAction, detectedRoleInPhrase, duplicateActionWarnings, extractBusinessObjective, extractEntities,
   extractRoles, identifyActions, type ActionIntent, type DetectedRole,
+  plannerActionIdentity,
 } from "./extraction";
 import { normalizeInstruction, titleCase } from "./normalize";
 
@@ -101,29 +102,22 @@ function answerFor(answers: Record<string, string>, id: string): string | undefi
 function roleForAction(
   action: ActionIntent,
   explicitRoles: DetectedRole[],
-  teamRole: DetectedRole | undefined,
   answers: Record<string, string>,
 ): { label: string; source: WorkflowStep["informationSource"] } {
   const phraseRole = detectedRoleInPhrase(action.phrase, explicitRoles);
+  if (phraseRole) return { label: phraseRole.label, source: phraseRole.source === "confirmed" ? "user_confirmed" : "user_provided" };
+  if (action.roleHint && !action.roleAmbiguous) return { label: action.roleHint.label, source: action.roleHint.source === "confirmed" ? "user_confirmed" : "user_provided" };
   const assignmentAnswer = answerFor(answers, "assignment-owner");
   const generalAnswer = answerFor(answers, "responsible-roles");
 
   if (action.actionType === "assign_owner") {
-    if (phraseRole) return { label: phraseRole.label, source: "user_provided" };
     if (assignmentAnswer) return { label: assignmentAnswer, source: "user_confirmed" };
     if (generalAnswer) return { label: generalAnswer, source: "user_confirmed" };
-    if (teamRole) return { label: teamRole.label, source: "inferred" };
     return { label: "Unassigned", source: "unresolved" };
   }
 
-  if (action.actionType === "request_approval") {
-    const manager = explicitRoles.find((role) => /manager|approver|lead/i.test(role.label));
-    if (manager) return { label: manager.label, source: manager.source === "confirmed" ? "user_confirmed" : "user_provided" };
-    if (generalAnswer) return { label: generalAnswer, source: "user_confirmed" };
-  }
-  if (phraseRole) return { label: phraseRole.label, source: phraseRole.source === "confirmed" ? "user_confirmed" : "user_provided" };
   if (generalAnswer) return { label: generalAnswer, source: "user_confirmed" };
-  if (teamRole) return { label: teamRole.label, source: "inferred" };
+  if (action.roleAmbiguous) return { label: "Unassigned", source: "unresolved" };
   return { label: "Unassigned", source: "unresolved" };
 }
 
@@ -143,20 +137,19 @@ function createSteps(
   actions: ActionIntent[],
   roles: DetectedRole[],
   entities: string[],
-  teamRole: DetectedRole | undefined,
   answers: Record<string, string>,
 ): WorkflowStep[] {
   const usableActions = actions.length ? actions : [{ actionType: "generic_action" as const, phrase: "Clarify the requested business actions", target: "", source: "user" as const, unresolved: true }];
   const seen = new Set<string>();
   const distinctActions = usableActions.filter((action) => {
-    const key = `${action.actionType}:${action.target.toLowerCase().replace(/\b(the|a|an|their|customer)\b/g, "").trim() || action.phrase.toLowerCase()}`;
+    const key = plannerActionIdentity(action.actionType, action.target || action.phrase);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
 
   return distinctActions.map((action, index) => {
-    const role = action.unresolved ? { label: "Unresolved", source: "unresolved" as const } : roleForAction(action, roles, teamRole, answers);
+    const role = action.unresolved ? { label: "Unresolved", source: "unresolved" as const } : roleForAction(action, roles, answers);
     const config = actionConfiguration[action.actionType];
     const previousAction = distinctActions[index - 1];
     const step: WorkflowStep = {
@@ -166,13 +159,18 @@ function createSteps(
       requiredInputs: Object.keys(config.requiredInputs(action, entities, role.label, answers)),
       expectedOutput: config.output, status: "pending", informationSource: action.unresolved ? "unresolved" : action.source === "confirmed" ? "user_confirmed" : "inferred",
       roleSource: role.source === "user_provided" ? "user" : role.source === "user_confirmed" ? "confirmed" : role.source === "unresolved" ? "missing" : "inferred",
-      userEdited: false, dependsOn: [],
+      userEdited: false, dependsOn: [], plannerIdentity: plannerActionIdentity(action.actionType, action.target || action.phrase),
       explanation: action.unresolved
         ? "This step keeps the requested action visible while asking for clarification; no unsupported operation was invented."
         : index === 0
           ? `Included because the instruction asks to “${action.phrase}”. It is first because no earlier action was identified.`
           : `Included because the instruction asks to “${action.phrase}”. It follows “${previousAction?.phrase ?? "the prior step"}” to preserve the order stated in the request.`,
     };
+    if (action.condition) {
+      step.condition = action.condition;
+      step.description += ` Conditional wording: ${action.condition}. The local planner does not evaluate this condition.`;
+      step.explanation = `${step.explanation} It is conditional on ${action.condition}; this local plan does not evaluate that condition.`;
+    }
     if (role.source === "inferred") step.explanation += ` The explicitly named ${role.label} was applied to this related step by a local routing rule.`;
     if (role.source === "user_confirmed") step.explanation += ` The responsible role uses the clarification you confirmed.`;
     return step;
@@ -182,42 +180,94 @@ function createSteps(
   });
 }
 
-function preserveUserEdits(previous: WorkflowPlan, next: WorkflowPlan): WorkflowPlan {
-  const used = new Set<string>();
-  const matched: Array<{ oldStep: WorkflowStep; newStep: WorkflowStep }> = [];
-  for (const newStep of next.steps) {
-    const previousStep = previous.steps.find((step) => !used.has(step.id) && step.actionType === newStep.actionType &&
-      normalizeInstruction(step.name).toLocaleLowerCase("en-US") === normalizeInstruction(newStep.name).toLocaleLowerCase("en-US"))
-      ?? previous.steps.find((step) => !used.has(step.id) && step.actionType === newStep.actionType);
-    if (previousStep) {
-      used.add(previousStep.id);
-      matched.push({ oldStep: previousStep, newStep });
+function legacyStepIdentity(step: WorkflowStep): string | undefined {
+  if (step.plannerIdentity) return step.plannerIdentity;
+  const targetKeys = ["informationRequested", "taskDetails", "workItem", "decisionItem", "unresolvedRequest", "requestedChanges"];
+  for (const key of targetKeys) {
+    const value = step.inputs[key];
+    if (typeof value === "string" && value.trim() && value !== "Needs clarification") {
+      return plannerActionIdentity(step.actionType, value);
     }
   }
-  const idMap = new Map(matched.map(({ oldStep, newStep }) => [oldStep.id, newStep.id]));
-  const steps = next.steps.map((newStep) => {
-    const pair = matched.find((item) => item.newStep.id === newStep.id);
-    if (!pair || pair.oldStep.userEdited === false) return newStep;
-    const oldStep = pair.oldStep;
+  return undefined;
+}
+
+function preserveUserEdits(previous: WorkflowPlan, next: WorkflowPlan): WorkflowPlan {
+  const oldIdentityCounts = new Map<string, number>();
+  const nextIdentityCounts = new Map<string, number>();
+  for (const step of previous.steps) {
+    const identity = legacyStepIdentity(step);
+    if (identity) oldIdentityCounts.set(identity, (oldIdentityCounts.get(identity) ?? 0) + 1);
+  }
+  for (const step of next.steps) {
+    if (step.plannerIdentity) nextIdentityCounts.set(step.plannerIdentity, (nextIdentityCounts.get(step.plannerIdentity) ?? 0) + 1);
+  }
+
+  const oldByIdentity = new Map(previous.steps.flatMap((step) => {
+    const identity = legacyStepIdentity(step);
+    return identity && oldIdentityCounts.get(identity) === 1 && nextIdentityCounts.get(identity) === 1 ? [[identity, step] as const] : [];
+  }));
+  const matches = new Map<string, WorkflowStep>();
+  const generatedToFinalId = new Map<string, string>();
+  const oldToFinalId = new Map<string, string>();
+
+  for (const generated of next.steps) {
+    const identity = generated.plannerIdentity;
+    const previousStep = identity && oldByIdentity.get(identity);
+    if (previousStep) {
+      matches.set(generated.id, previousStep);
+      generatedToFinalId.set(generated.id, previousStep.id);
+      oldToFinalId.set(previousStep.id, previousStep.id);
+    } else {
+      generatedToFinalId.set(generated.id, generated.id);
+    }
+  }
+
+  const manualSteps = previous.steps.filter((step) => step.plannerIdentity?.startsWith("manual:") === true);
+  for (const step of manualSteps) oldToFinalId.set(step.id, step.id);
+
+  const generatedSteps = next.steps.map((generated) => {
+    const previousStep = matches.get(generated.id);
+    const id = generatedToFinalId.get(generated.id) ?? generated.id;
+    if (!previousStep || previousStep.userEdited === false) {
+      return {
+        ...generated, id,
+        dependsOn: (generated.dependsOn ?? []).map((dependencyId) => generatedToFinalId.get(dependencyId)).filter((dependencyId): dependencyId is string => Boolean(dependencyId)),
+      };
+    }
+
+    const preservedDependencies = (previousStep.dependsOn ?? [])
+      .map((dependencyId) => oldToFinalId.get(dependencyId))
+      .filter((dependencyId): dependencyId is string => Boolean(dependencyId) && dependencyId !== id);
     return {
-      ...newStep,
-      name: oldStep.name,
-      description: oldStep.description,
-      actionType: oldStep.actionType,
-      assignedRole: oldStep.assignedRole,
-      inputs: { ...oldStep.inputs },
-      expectedOutput: oldStep.expectedOutput,
-      dependsOn: (oldStep.dependsOn ?? newStep.dependsOn ?? []).map((id) => idMap.get(id)).filter((id): id is string => Boolean(id)),
-      userEdited: oldStep.userEdited,
-      informationSource: "user_confirmed" as const,
-      roleSource: "confirmed" as const,
+      ...generated, id,
+      name: previousStep.name, description: previousStep.description, actionType: previousStep.actionType,
+      assignedRole: previousStep.assignedRole, inputs: { ...previousStep.inputs }, expectedOutput: previousStep.expectedOutput,
+      dependsOn: preservedDependencies, userEdited: true, informationSource: "user_confirmed" as const, roleSource: "confirmed" as const,
     };
   });
-  const preservedManualSteps = previous.steps.filter((step) => step.userEdited === true && !used.has(step.id)).map((step) => ({
-    ...step, id: createId(), dependsOn: (step.dependsOn ?? []).map((id) => idMap.get(id)).filter((id): id is string => Boolean(id)),
+  const carriedManualSteps = manualSteps.map((step) => ({
+    ...step,
+    dependsOn: (step.dependsOn ?? []).map((dependencyId) => oldToFinalId.get(dependencyId)).filter((dependencyId): dependencyId is string => Boolean(dependencyId) && dependencyId !== step.id),
   }));
-  const ordered = resolveExecutionOrder([...steps, ...preservedManualSteps]);
-  return { ...next, steps: ordered.valid ? ordered.steps : [...steps, ...preservedManualSteps].map((step, index) => ({ ...step, order: index + 1 })) };
+
+  let combined = [...generatedSteps, ...carriedManualSteps];
+  let ordered = resolveExecutionOrder(combined);
+  if (!ordered.valid) {
+    combined = [...generatedSteps.map((step, index) => ({ ...step, dependsOn: next.steps[index]?.dependsOn?.map((id) => generatedToFinalId.get(id)).filter((id): id is string => Boolean(id)) ?? [] })), ...carriedManualSteps.map((step) => ({ ...step, dependsOn: [] }))];
+    ordered = resolveExecutionOrder(combined);
+  }
+  const finalSteps = ordered.steps;
+  const finalIdByGeneratedId = generatedToFinalId;
+  const remappedPlanning = next.planning ? {
+    ...next.planning,
+    clarifications: next.planning.clarifications.map((item) => ({
+      ...item,
+      relatedStepIds: item.relatedStepIds.map((id) => finalIdByGeneratedId.get(id) ?? id),
+    })),
+  } : undefined;
+
+  return { ...next, id: previous.id, createdAt: previous.createdAt, settings: previous.settings, steps: finalSteps, ...(remappedPlanning ? { planning: remappedPlanning } : {}) };
 }
 
 class LocalRulePlanningEngine implements WorkflowPlanningEngine {
@@ -226,49 +276,49 @@ class LocalRulePlanningEngine implements WorkflowPlanningEngine {
   plan(request: PlanningRequest): WorkflowPlan {
     const normalizedInstruction = normalizeInstruction(request.instruction);
     const answers = request.answers ?? {};
-    const confirmedText = Object.values(answers).filter(Boolean).join("; ");
     const actions = identifyActions(normalizedInstruction, answers);
+    const acceptedClarificationAction = actions.some((action) => action.source === "confirmed");
+    const effectiveAnswers = { ...answers };
+    if (effectiveAnswers["unresolved-action"] && !acceptedClarificationAction) delete effectiveAnswers["unresolved-action"];
+    const confirmedText = Object.values(effectiveAnswers).filter(Boolean).join("; ");
     const duplicateWarnings = duplicateActionWarnings(actions);
     const seenActionKeys = new Set<string>();
     const actionsWithoutDuplicates = actions.filter((action) => {
-      const key = `${action.actionType}:${action.target.toLocaleLowerCase("en-US").replace(/\b(the|a|an|their|customer)\b/g, "").trim() || action.phrase.toLocaleLowerCase("en-US")}`;
+      const key = plannerActionIdentity(action.actionType, action.target || action.phrase);
       if (seenActionKeys.has(key)) return false;
       seenActionKeys.add(key);
       return true;
     });
     const entities = extractEntities(normalizedInstruction, confirmedText);
     const roles = extractRoles(normalizedInstruction, confirmedText);
-    const teamRoles = roles.filter((role) => role.team && role.source === "user");
-    const teamRole = teamRoles.length === 1 ? teamRoles[0] : undefined;
     const entityLabels = entities.map((entity) => entity.label);
-    const customerAnswer = answerFor(answers, "customer-context");
+    const customerAnswer = answerFor(effectiveAnswers, "customer-context");
     if (customerAnswer) entityLabels.push(customerAnswer);
-    const steps = createSteps(actionsWithoutDuplicates, roles, entityLabels, teamRole, answers);
+    const steps = createSteps(actionsWithoutDuplicates, roles, entityLabels, effectiveAnswers);
     const unresolvedSteps = steps.filter((step) => step.actionType === "generic_action" && step.informationSource === "unresolved");
     const ownerSteps = steps.filter((step) => step.actionType === "assign_owner" && step.assignedRole === "Unassigned");
     const otherUnassigned = steps.filter((step) => step.assignedRole === "Unassigned" && step.actionType !== "assign_owner");
     const clarifications: WorkflowClarification[] = [];
 
-    if (unresolvedSteps.length) clarifications.push(clarification("unresolved-action", "What supported action should replace the unresolved request?", "The local rules do not recognize this operation, so the planner will not invent a workflow action.", true, unresolvedSteps.map((step) => step.id), answers));
-    if (ownerSteps.length) clarifications.push(clarification("assignment-owner", "Which role or assignment rule should choose the right person?", "The instruction asks for an owner but does not name a team or explain how the person should be selected.", true, ownerSteps.map((step) => step.id), answers));
-    if (otherUnassigned.length) clarifications.push(clarification("responsible-roles", "Which role or team should perform these steps?", "No responsible party is stated and no single explicit team can be safely applied.", true, otherUnassigned.map((step) => step.id), answers));
+    if (unresolvedSteps.length) clarifications.push(clarification("unresolved-action", "What supported action should replace the unresolved request?", "The local rules do not recognize this operation, so the planner will not invent a workflow action.", true, unresolvedSteps.map((step) => step.id), effectiveAnswers));
+    if (ownerSteps.length) clarifications.push(clarification("assignment-owner", "Which role or assignment rule should choose the right person?", "The instruction asks for an owner but does not name a team or explain how the person should be selected.", true, ownerSteps.map((step) => step.id), effectiveAnswers));
+    if (otherUnassigned.length) clarifications.push(clarification("responsible-roles", "Which role or team should perform these steps?", "No responsible party is stated and no single explicit team can be safely applied.", true, otherUnassigned.map((step) => step.id), effectiveAnswers));
 
     const captureSteps = steps.filter((step) => step.actionType === "capture_information");
     if (captureSteps.length && !entities.some((entity) => ["customer", "employee", "vendor", "order"].includes(entity.type)) && !answerFor(answers, "customer-context")) {
-      clarifications.push(clarification("customer-context", "Which customer, employee, vendor, or record does this request concern?", "Identifying the subject can make the captured information more useful. This is optional for a draft.", false, captureSteps.map((step) => step.id), answers));
+      clarifications.push(clarification("customer-context", "Which customer, employee, vendor, or record does this request concern?", "Identifying the subject can make the captured information more useful. This is optional for a draft.", false, captureSteps.map((step) => step.id), effectiveAnswers));
     }
     const followUpSteps = steps.filter((step) => step.actionType === "schedule_follow_up");
-    if (followUpSteps.length && !answerFor(answers, "follow-up-timing") && !/\b(today|tomorrow|next week|\d+\s+(?:day|week|hour)|on\s+\w+day)\b/i.test(normalizedInstruction)) {
-      clarifications.push(clarification("follow-up-timing", "When should the follow-up happen?", "A timing detail was not included. The draft can be saved without it.", false, followUpSteps.map((step) => step.id), answers));
+    if (followUpSteps.length && !answerFor(effectiveAnswers, "follow-up-timing") && !/\b(today|tomorrow|next week|\d+\s+(?:day|week|hour)|on\s+\w+day)\b/i.test(normalizedInstruction)) {
+      clarifications.push(clarification("follow-up-timing", "When should the follow-up happen?", "A timing detail was not included. The draft can be saved without it.", false, followUpSteps.map((step) => step.id), effectiveAnswers));
     }
     const approvalSteps = steps.filter((step) => step.actionType === "request_approval");
-    if (approvalSteps.length && !/\b(?:discount|threshold|criteria|amount|limit|price)\b/i.test(normalizedInstruction) && !answerFor(answers, "approval-criteria")) {
-      clarifications.push(clarification("approval-criteria", "What decision criteria should the approver consider?", "The instruction does not state what the approver should check. This is optional for a draft.", false, approvalSteps.map((step) => step.id), answers));
+    if (approvalSteps.length && !/\b(?:discount|threshold|criteria|amount|limit|price)\b/i.test(normalizedInstruction) && !answerFor(effectiveAnswers, "approval-criteria")) {
+      clarifications.push(clarification("approval-criteria", "What decision criteria should the approver consider?", "The instruction does not state what the approver should check. This is optional for a draft.", false, approvalSteps.map((step) => step.id), effectiveAnswers));
     }
 
     const objective = extractBusinessObjective(normalizedInstruction, entities, actionsWithoutDuplicates);
     const assumptions = ["Action order follows the order of recognized phrases in the instruction."];
-    if (teamRole) assumptions.push(`The explicitly named ${teamRole.label} is applied to related steps by a simple local routing rule.`);
     if (actionsWithoutDuplicates.some((action) => action.source === "confirmed")) assumptions.push("Clarification answers may add a supported action or supply missing role information.");
     const blockingCount = clarifications.filter((item) => item.blocking && !item.answer).length;
     const hasUnresolved = unresolvedSteps.length > 0;
@@ -280,7 +330,10 @@ class LocalRulePlanningEngine implements WorkflowPlanningEngine {
         : "The instruction contains an unsupported or unclear action. Review the unresolved step before relying on the plan. This is a rule-match indicator, not an AI probability.";
     const warnings = ["Local rule-based plan only. No LLM, external integration, approval, notification, or execution is connected.", ...duplicateWarnings];
     if (hasUnresolved) warnings.push("At least one requested operation is unresolved and must be clarified.");
-    const confirmedInformation = Object.entries(answers).filter(([, answer]) => answer.trim()).map(([questionId, answer]) => ({
+    if (/\b(?:if|unless|only if)\b/i.test(normalizedInstruction)) warnings.push("The instruction contains conditional wording. The local planner preserves the stated order but does not evaluate conditions.");
+    if (containsNegatedSupportedAction(normalizedInstruction)) warnings.push("A negated operation was excluded from the step list; review the original instruction to confirm its intent.");
+    if (answers["unresolved-action"]?.trim() && !acceptedClarificationAction) warnings.push("The answer did not replace the unresolved action. Provide one supported action for this clarification.");
+    const confirmedInformation = Object.entries(effectiveAnswers).filter(([, answer]) => answer.trim()).map(([questionId, answer]) => ({
       questionId, question: clarifications.find((item) => item.id === questionId)?.question ?? "Confirmed planning detail", answer: answer.trim(),
     }));
     const planning: WorkflowPlanningMetadata = { engine: "local_rules_v1", objective, confidence, confidenceExplanation, assumptions, warnings, clarifications, confirmedInformation };

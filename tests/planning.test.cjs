@@ -3,7 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { localPlanningEngine } = require("../src/lib/planning/local-engine.ts");
 const { extractEntities, extractRoles, identifyActions } = require("../src/lib/planning/extraction.ts");
-const { resolveExecutionOrder, validateDependencyGraph } = require("../src/lib/dependencies.ts");
+const { removeWorkflowStep, resolveExecutionOrder, validateDependencyGraph } = require("../src/lib/dependencies.ts");
 const { isWorkflow, validateWorkflow, WORKFLOW_STORAGE_KEY } = require("../src/lib/workflows.ts");
 const { loadDrafts, persistDrafts } = require("../src/lib/workflow-storage.ts");
 
@@ -47,7 +47,10 @@ test("handles a different sentence structure and employee onboarding vocabulary"
   assert.ok(plan.steps.some((step) => step.actionType === "create_task"));
   assert.ok(plan.steps.some((step) => step.actionType === "assign_owner"));
   assert.ok(plan.steps.some((step) => step.actionType === "request_approval"));
-  assert.ok(plan.steps.every((step) => step.assignedRole !== "Unassigned"));
+  assert.equal(plan.steps.find((step) => step.actionType === "create_task").assignedRole, "People operations");
+  assert.equal(plan.steps.find((step) => step.actionType === "request_approval").assignedRole, "Manager");
+  assert.equal(plan.steps.find((step) => step.actionType === "assign_owner").assignedRole, "Unassigned");
+  assert.ok(plan.planning.clarifications.some((item) => item.id === "assignment-owner"));
 });
 
 test("extracts supported actions for sales, support, purchase orders, quotations, and onboarding", () => {
@@ -142,6 +145,16 @@ test("preserves user-edited step fields when clarification causes a replan", () 
   assert.ok(revised.steps.some((step) => step.name === "My reviewed capture step" && step.userEdited));
 });
 
+test("preserves a matching legacy edited step when its older schema has no edit marker", () => {
+  const request = { instruction: "Collect customer contact details." };
+  const original = localPlanningEngine.plan(request);
+  delete original.steps[0].userEdited;
+  original.steps[0].description = "Reviewed in an earlier saved workflow.";
+  const revised = localPlanningEngine.replan(request, original, {});
+  assert.equal(revised.steps[0].description, "Reviewed in an earlier saved workflow.");
+  assert.equal(revised.steps[0].id, original.steps[0].id);
+});
+
 test("accepts Phase 1.1 localStorage drafts without Phase 2 fields and preserves the v1 key", () => {
   const legacy = {
     id: "old-workflow", name: "Legacy", instruction: "Collect details", status: "draft",
@@ -166,4 +179,174 @@ test("retains partially invalid storage entries and refuses to overwrite malform
   assert.equal(loadDrafts(storage).canWrite, false);
   assert.throws(() => persistDrafts([plan], storage));
   assert.equal(storage.value, "not-json");
+});
+
+test("replanning matches same-type actions by target and preserves each edited step identity", () => {
+  const request = { instruction: "Create a sales task for the quotation and create a support ticket for the customer issue." };
+  const original = localPlanningEngine.plan(request);
+  const [sales, support] = original.steps;
+  sales.name = "Reviewed quotation task";
+  sales.description = "Sales reviewed this task.";
+  sales.userEdited = true;
+  support.name = "Reviewed support ticket";
+  support.description = "Support reviewed this ticket.";
+  support.userEdited = true;
+
+  const revised = localPlanningEngine.replan(request, original, {});
+  const revisedSales = revised.steps.find((step) => step.plannerIdentity === sales.plannerIdentity);
+  const revisedSupport = revised.steps.find((step) => step.plannerIdentity === support.plannerIdentity);
+  assert.equal(revised.id, original.id);
+  assert.equal(revised.createdAt, original.createdAt);
+  assert.equal(revisedSales.id, sales.id);
+  assert.equal(revisedSupport.id, support.id);
+  assert.equal(revisedSales.name, "Reviewed quotation task");
+  assert.equal(revisedSupport.name, "Reviewed support ticket");
+  assert.notEqual(revisedSales.description, revisedSupport.description);
+});
+
+test("does not carry edits into a different target or preserve unmatched generated steps", () => {
+  const original = localPlanningEngine.plan({ instruction: "Collect customer contact details." });
+  original.steps[0].name = "Customer-specific reviewed step";
+  original.steps[0].userEdited = true;
+  const revised = localPlanningEngine.replan({ instruction: "Collect vendor banking requirements and create a vendor task." }, original, {});
+  assert.equal(revised.id, original.id);
+  assert.ok(revised.steps.every((step) => !step.name.includes("Customer-specific")));
+  assert.ok(revised.steps.every((step) => step.id !== original.steps[0].id));
+});
+
+test("ambiguous legacy step identities do not silently receive either edit", () => {
+  const original = localPlanningEngine.plan({ instruction: "Collect customer contact details." });
+  const edited = { ...original.steps[0], name: "Ambiguous edit one", userEdited: true };
+  const duplicate = { ...original.steps[0], id: "legacy-duplicate", order: 2, name: "Ambiguous edit two", userEdited: true };
+  original.steps = [edited, duplicate];
+  const revised = localPlanningEngine.replan({ instruction: original.instruction }, original, {});
+  assert.equal(revised.steps.length, 1);
+  assert.notEqual(revised.steps[0].name, "Ambiguous edit one");
+  assert.notEqual(revised.steps[0].name, "Ambiguous edit two");
+});
+
+test("keeps manual steps while removing stale dependency references from replanned steps", () => {
+  const request = { instruction: "Collect customer details and create a sales task." };
+  const original = localPlanningEngine.plan(request);
+  const removedId = original.steps[0].id;
+  const task = original.steps[1];
+  task.userEdited = true;
+  const manual = {
+    ...task, id: "manual-step", order: 3, plannerIdentity: "manual:manual-step", name: "Manual review",
+    dependsOn: [task.id], userEdited: true,
+  };
+  original.steps.push(manual);
+
+  const revised = localPlanningEngine.replan({ instruction: "Create a sales task." }, original, {});
+  const revisedTask = revised.steps.find((step) => step.plannerIdentity === task.plannerIdentity);
+  const revisedManual = revised.steps.find((step) => step.id === "manual-step");
+  assert.ok(revisedManual);
+  assert.deepEqual(revisedTask.dependsOn, []);
+  assert.deepEqual(revisedManual.dependsOn, [revisedTask.id]);
+  assert.ok(revised.steps.every((step) => !(step.dependsOn ?? []).includes(removedId)));
+  assert.equal(validateDependencyGraph(revised.steps).valid, true);
+});
+
+test("step removal deletes inbound dependency edges and duplicate dependencies are rejected", () => {
+  const plan = localPlanningEngine.plan({ instruction: "Collect customer details and create a task." });
+  const [first, second] = plan.steps;
+  second.dependsOn = [first.id, first.id];
+  assert.ok(validateDependencyGraph(plan.steps).errors.some((error) => error.includes("more than once")));
+  const remaining = removeWorkflowStep(plan.steps, first.id);
+  assert.equal(remaining[0].order, 1);
+  assert.deepEqual(remaining[0].dependsOn, []);
+  assert.equal(validateDependencyGraph(remaining).valid, true);
+});
+
+test("explicit roles stay on the action they describe instead of spreading to other steps", () => {
+  const plan = localPlanningEngine.plan({ instruction: "Collect customer details. Assign the request to the sales team. Notify the support team." });
+  const byAction = (type) => plan.steps.find((step) => step.actionType === type);
+  assert.equal(byAction("assign_owner").assignedRole, "Sales team");
+  assert.equal(byAction("assign_owner").roleSource, "user");
+  assert.equal(byAction("send_notification").assignedRole, "Support team");
+  assert.equal(byAction("capture_information").assignedRole, "Unassigned");
+});
+
+test("a role preceding an action belongs to that action, and manager approval is scoped", () => {
+  const plan = localPlanningEngine.plan({ instruction: "The people operations team creates onboarding tasks, then requests manager approval." });
+  assert.equal(plan.steps.find((step) => step.actionType === "create_task").assignedRole, "People operations");
+  assert.equal(plan.steps.find((step) => step.actionType === "request_approval").assignedRole, "Manager");
+
+  const explicitManager = localPlanningEngine.plan({ instruction: "Request manager approval.", answers: { "responsible-roles": "Sales team" } });
+  assert.equal(explicitManager.steps[0].assignedRole, "Manager");
+});
+
+test("one explicit role does not resolve a separate ambiguous assignment", () => {
+  const plan = localPlanningEngine.plan({ instruction: "Create a sales task, then assign the customer request to the right person." });
+  const assignment = plan.steps.find((step) => step.actionType === "assign_owner");
+  assert.equal(assignment.assignedRole, "Unassigned");
+  assert.equal(assignment.roleSource, "missing");
+  assert.ok(plan.planning.clarifications.some((item) => item.id === "assignment-owner" && item.blocking));
+});
+
+test("multiple candidate teams in one assignment are left unresolved", () => {
+  const plan = localPlanningEngine.plan({ instruction: "Assign the request to the sales team or the support team." });
+  assert.equal(plan.steps.find((step) => step.actionType === "assign_owner").assignedRole, "Unassigned");
+  assert.equal(plan.steps.find((step) => step.actionType === "assign_owner").roleSource, "missing");
+  assert.ok(plan.planning.clarifications.some((item) => item.id === "assignment-owner" && item.blocking));
+});
+
+test("confirmed role answers survive later replanning without assigning unrelated action roles", () => {
+  const request = { instruction: "Assign the request to the right person and capture customer details." };
+  const first = localPlanningEngine.plan(request);
+  const answered = localPlanningEngine.replan(request, first, { "assignment-owner": "Regional sales team" });
+  const repeated = localPlanningEngine.replan(request, answered, {});
+  assert.equal(repeated.steps.find((step) => step.actionType === "assign_owner").assignedRole, "Regional sales team");
+  assert.equal(repeated.steps.find((step) => step.actionType === "capture_information").assignedRole, "Unassigned");
+  assert.ok(repeated.planning.confirmedInformation.some((item) => item.questionId === "assignment-owner" && item.answer === "Regional sales team"));
+});
+
+test("answering clarification preserves other answers and does not duplicate questions", () => {
+  const request = { instruction: "Assign the customer request to the right person, schedule a follow-up, and request approval." };
+  const first = localPlanningEngine.plan(request);
+  const second = localPlanningEngine.replan(request, first, { "assignment-owner": "Sales team", "follow-up-timing": "Next Tuesday" });
+  const third = localPlanningEngine.replan(request, second, {});
+  assert.deepEqual(third.planning.confirmedInformation.map((item) => item.questionId).sort(), ["assignment-owner", "follow-up-timing"]);
+  assert.equal(new Set(third.planning.clarifications.map((item) => item.id)).size, third.planning.clarifications.length);
+  assert.ok(!third.planning.clarifications.some((item) => item.id === "follow-up-timing"));
+  assert.ok(third.planning.clarifications.some((item) => item.id === "approval-criteria" && !item.blocking));
+});
+
+test("negated operations are omitted and conditional operations are represented with a limitation warning", () => {
+  const negated = localPlanningEngine.plan({ instruction: "Do not send a notification to the customer." });
+  assert.ok(!negated.steps.some((step) => step.actionType === "send_notification"));
+  assert.ok(negated.planning.warnings.some((warning) => warning.includes("negated operation")));
+
+  const conditional = localPlanningEngine.plan({ instruction: "Collect customer details. If approved, notify the customer." });
+  const capture = conditional.steps.find((step) => step.actionType === "capture_information");
+  const conditionalNotification = conditional.steps.find((step) => step.actionType === "send_notification");
+  assert.equal(capture.condition, undefined);
+  assert.equal(conditionalNotification.condition, "if approved");
+  assert.ok(conditionalNotification.description.includes("does not evaluate this condition"));
+  assert.ok(conditional.planning.warnings.some((warning) => warning.includes("does not evaluate conditions")));
+});
+
+test("similar noun phrases do not accidentally trigger operation rules", () => {
+  const actions = identifyActions("The customer record is ready. Do not pay attention to the purchase order label.");
+  assert.deepEqual(actions, []);
+  assert.deepEqual(identifyActions("The notification policy mentions the order."), []);
+  assert.deepEqual(identifyActions("Creative task templates are ready."), []);
+  assert.deepEqual(identifyActions("Do not refund the customer order."), []);
+});
+
+test("a clarification cannot add multiple or unrelated actions without resolving the requested operation", () => {
+  const request = { instruction: "Refund the customer order." };
+  const first = localPlanningEngine.plan(request);
+  const unrelated = localPlanningEngine.replan(request, first, { "unresolved-action": "Create a task for a marketing campaign." });
+  assert.ok(unrelated.steps.some((step) => step.actionType === "generic_action" && step.informationSource === "unresolved"));
+  assert.ok(!unrelated.steps.some((step) => step.actionType === "create_task"));
+  assert.ok(!unrelated.planning.confirmedInformation.some((item) => item.questionId === "unresolved-action"));
+
+  const related = localPlanningEngine.replan(request, first, { "unresolved-action": "Create a task for the customer order." });
+  assert.ok(related.steps.some((step) => step.actionType === "create_task" && step.informationSource === "user_confirmed"));
+  assert.ok(!related.steps.some((step) => step.actionType === "generic_action"));
+
+  const multiple = localPlanningEngine.replan(request, first, { "unresolved-action": "Create a task for the order and notify the customer." });
+  assert.ok(multiple.steps.some((step) => step.actionType === "generic_action" && step.informationSource === "unresolved"));
+  assert.ok(!multiple.steps.some((step) => step.actionType === "send_notification"));
 });

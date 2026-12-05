@@ -70,7 +70,10 @@ export interface WorkflowStep {
   status: WorkflowStepStatus;
   /** Optional so drafts created before Phase 2 remain loadable. */
   dependsOn?: string[];
+  /** Stable planner identity; manual steps use a manual:<step id> identity. */
+  plannerIdentity?: string;
   explanation?: string;
+  condition?: string;
   requiredInputs?: string[];
   informationSource?: "user_provided" | "inferred" | "unresolved" | "user_confirmed";
   roleSource?: InformationSource;
@@ -214,7 +217,9 @@ function isWorkflow(value: unknown): value is WorkflowPlan {
       typeof step.order === "number" && isRecord(step.inputs) &&
       typeof step.expectedOutput === "string" && typeof step.status === "string" && stepStatuses.has(step.status as WorkflowStepStatus) &&
       (!("dependsOn" in step) || (Array.isArray(step.dependsOn) && step.dependsOn.every((id) => typeof id === "string"))) &&
+      (!("plannerIdentity" in step) || typeof step.plannerIdentity === "string") &&
       (!("explanation" in step) || typeof step.explanation === "string") &&
+      (!("condition" in step) || typeof step.condition === "string") &&
       (!("requiredInputs" in step) || (Array.isArray(step.requiredInputs) && step.requiredInputs.every((input) => typeof input === "string"))) &&
       (!("informationSource" in step) || ["user_provided", "inferred", "unresolved", "user_confirmed"].includes(String(step.informationSource))) &&
       (!("roleSource" in step) || ["user", "inferred", "missing", "confirmed"].includes(String(step.roleSource))) &&

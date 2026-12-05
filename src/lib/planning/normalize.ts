@@ -1,5 +1,5 @@
 export function normalizeInstruction(instruction: string): string {
-  return instruction.normalize("NFKC").replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, " ").trim();
+  return instruction.normalize("NFKC").replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/\s+/g, " ").trim();
 }
 
 export function normalizeForMatching(instruction: string): string {
