@@ -4,7 +4,7 @@
 
 RELAY AI is an AI-powered workflow orchestration platform in development. It aims to turn natural-language instructions into structured workflows that can be validated, reviewed by a human when needed, and executed with clear activity history.
 
-> **Project status:** Early development. The current application is a frontend prototype with illustrative dashboard data. AI planning, persistence, approvals, and real workflow execution are not implemented yet.
+> **Project status:** Early development. The local prototype supports deterministic example-based workflow planning, structural validation, and browser-local draft storage. AI planning, approvals, and real workflow execution are not connected.
 
 ## The problem
 
@@ -43,7 +43,7 @@ These are product goals, not claims that the features are already available.
 | Styling | Tailwind CSS |
 | Icons and charts | Lucide React, Recharts |
 | Backend | Python, FastAPI (planned) |
-| Local persistence | SQLite (planned for initial development) |
+| Local persistence | Browser localStorage (prototype); SQLite (planned) |
 | AI orchestration | Agent-based workflow planner (planned) |
 | Cloud deployment | AWS Amplify (planned; not required for local development) |
 
@@ -82,6 +82,10 @@ src/
     globals.css
     layout.tsx
     page.tsx
+    WorkflowBuilder.tsx
+  lib/
+    workflow-storage.ts
+    workflows.ts
 ```
 
 ## Product principles

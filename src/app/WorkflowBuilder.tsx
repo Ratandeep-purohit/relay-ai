@@ -3,16 +3,19 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertCircle, ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, CircleHelp,
-  FilePlus2, FileText, LoaderCircle, Plus, Save, ShieldCheck, Trash2, Workflow, X,
+  Copy, FilePlus2, FileText, LoaderCircle, Plus, Save, ShieldCheck, Trash2,
+  Workflow, X,
 } from "lucide-react";
 import {
-  ACTION_LABELS, createId, createPlan, EXAMPLE_INSTRUCTIONS, normalizeStepOrder,
-  readDrafts, validateWorkflow, writeDrafts,
-  type WorkflowActionType, type WorkflowPlan, type WorkflowStep,
+  ACTION_LABELS, createId, createPlan, EXAMPLE_INSTRUCTIONS, hasMatchingScenario,
+  isKnownActionType, isValidInputKey, normalizeStepOrder, validateWorkflow,
+  type WorkflowActionType, type WorkflowPlan, type WorkflowStep, type WorkflowValidationIssue,
 } from "@/lib/workflows";
+import { loadDrafts, persistDrafts, WorkflowStorageError } from "@/lib/workflow-storage";
 
 const actionTypes = Object.keys(ACTION_LABELS) as WorkflowActionType[];
-const lifecycle = ["Understand", "Plan", "Validate", "Approve", "Execute", "Monitor"];
+const lifecycle = ["Understand", "Plan", "Validate", "Approve", "Execute", "Monitor"] as const;
+type StageState = "Not started" | "In progress" | "Completed" | "Blocked" | "Planned";
 
 function newStep(order: number): WorkflowStep {
   return {
@@ -27,50 +30,127 @@ function formatUpdatedAt(value: string): string {
   return Number.isNaN(date.getTime()) ? "Unknown" : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
-export default function WorkflowBuilder() {
+function inputValueText(value: unknown): string {
+  if (typeof value === "string") return value;
+  try { return JSON.stringify(value, null, 2) ?? ""; } catch { return String(value); }
+}
+
+function readInputValue(value: string): unknown {
+  try { return JSON.parse(value) as unknown; } catch { return value; }
+}
+
+interface InputEditorProps {
+  inputs: Record<string, unknown>;
+  onChange: (inputs: Record<string, unknown>) => void;
+}
+
+function StepInputsEditor({ inputs, onChange }: InputEditorProps) {
+  const entries = Object.entries(inputs);
+  const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
+  const [keyErrors, setKeyErrors] = useState<Record<string, string>>({});
+
+  function addInput() {
+    let index = 1;
+    while (Object.hasOwn(inputs, `input_${index}`)) index += 1;
+    onChange({ ...inputs, [`input_${index}`]: "" });
+  }
+
+  function commitKey(oldKey: string, proposedKey: string) {
+    const key = proposedKey.trim();
+    if (!isValidInputKey(key)) {
+      setKeyErrors((current) => ({ ...current, [oldKey]: "Use a letter or underscore first, then letters, numbers, dots, underscores, or hyphens." }));
+      setKeyDrafts((current) => ({ ...current, [oldKey]: oldKey }));
+      return;
+    }
+    if (key !== oldKey && Object.hasOwn(inputs, key)) {
+      setKeyErrors((current) => ({ ...current, [oldKey]: "An input with this key already exists." }));
+      setKeyDrafts((current) => ({ ...current, [oldKey]: oldKey }));
+      return;
+    }
+    setKeyErrors((current) => { const next = { ...current }; delete next[oldKey]; return next; });
+    setKeyDrafts((current) => { const next = { ...current }; delete next[oldKey]; return next; });
+    if (key === oldKey) return;
+    const next: Record<string, unknown> = {};
+    for (const [existingKey, value] of Object.entries(inputs)) next[existingKey === oldKey ? key : existingKey] = value;
+    onChange(next);
+  }
+
+  return <div className="space-y-2">
+    {entries.length === 0 && <p className="text-[10px] text-[#89959c]">No inputs defined for this step.</p>}
+    {entries.map(([key, value]) => <div key={key} className="grid gap-2 sm:grid-cols-[minmax(110px,0.8fr)_minmax(0,1.4fr)_34px]">
+      <div><label htmlFor={`input-key-${key}`} className="sr-only">Input key</label><input id={`input-key-${key}`} value={keyDrafts[key] ?? key} onChange={(event) => setKeyDrafts((current) => ({ ...current, [key]: event.target.value }))} onBlur={(event) => commitKey(key, event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); } }} aria-invalid={Boolean(keyErrors[key])} className="h-8 w-full rounded border border-[#e3e8ea] px-2 text-[10px] font-medium text-[#465761] outline-none focus:border-[#8ca0aa] aria-[invalid=true]:border-[#c98278]" placeholder="Input key" />{keyErrors[key] && <p role="alert" className="mt-1 text-[9px] leading-3 text-[#a25e56]">{keyErrors[key]}</p>}</div>
+      <div><label htmlFor={`input-value-${key}`} className="sr-only">Value for {key}</label><textarea id={`input-value-${key}`} rows={1} value={inputValueText(value)} onChange={(event) => onChange({ ...inputs, [key]: readInputValue(event.target.value) })} className="min-h-8 w-full resize-y rounded border border-[#e3e8ea] px-2 py-1.5 text-[10px] leading-4 text-[#596a73] outline-none focus:border-[#8ca0aa]" placeholder="Input value (text or JSON)" /></div>
+      <button type="button" onClick={() => { const next = { ...inputs }; delete next[key]; onChange(next); }} aria-label={`Delete input ${key}`} className="flex h-8 items-center justify-center rounded border border-[#e5e9eb] text-[#9b7370] hover:bg-[#f8efee]"><Trash2 size={13} /></button>
+    </div>)}
+    <button type="button" onClick={addInput} className="inline-flex h-7 items-center gap-1 rounded border border-[#e2e7e9] px-2.5 text-[10px] font-medium text-[#61747f] hover:bg-[#f7f9fa]"><Plus size={12} /> Add input</button>
+  </div>;
+}
+
+function issueFor(issues: WorkflowValidationIssue[], field: WorkflowValidationIssue["field"], stepId?: string) {
+  return issues.filter((issue) => issue.field === field && issue.stepId === stepId);
+}
+
+export default function WorkflowBuilder({ visible = true }: { visible?: boolean }) {
   const [plan, setPlan] = useState<WorkflowPlan | null>(null);
   const [drafts, setDrafts] = useState<WorkflowPlan[]>([]);
   const [name, setName] = useState("");
   const [instruction, setInstruction] = useState("");
+  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
   const [plannerState, setPlannerState] = useState<"idle" | "planning" | "ready">("idle");
   const [message, setMessage] = useState("");
   const [storageError, setStorageError] = useState("");
+  const [canWriteStorage, setCanWriteStorage] = useState(false);
   const [isStorageReady, setIsStorageReady] = useState(false);
   const [showDrafts, setShowDrafts] = useState(false);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      try {
-        setDrafts(readDrafts());
-      } catch {
-        setStorageError("Browser storage is unavailable. You can still build and validate a workflow in this session.");
-      } finally {
-        setIsStorageReady(true);
-      }
+      const result = loadDrafts();
+      setDrafts(result.drafts);
+      setCanWriteStorage(result.canWrite);
+      setStorageError(result.issue ?? "");
+      setIsStorageReady(true);
     }, 0);
     return () => window.clearTimeout(timer);
   }, []);
 
   const validation = useMemo(() => plan ? validateWorkflow(plan) : null, [plan]);
-
-  function generatePlan() {
-    setMessage("");
-    if (!name.trim() || !instruction.trim()) {
-      setPlan(createPlan(name, instruction));
-      setPlannerState("ready");
-      return;
-    }
-    setPlannerState("planning");
-    window.setTimeout(() => {
-      setPlan(createPlan(name, instruction));
-      setPlannerState("ready");
-      setMessage("Illustrative plan created by the local example planner.");
-    }, 280);
-  }
+  const isDirty = plan ? JSON.stringify(plan) !== savedSnapshot : Boolean(name.trim() || instruction.trim());
+  const currentScenario = hasMatchingScenario(instruction);
 
   function updatePlan(updater: (current: WorkflowPlan) => WorkflowPlan) {
     setPlan((current) => current ? { ...updater(current), updatedAt: new Date().toISOString() } : current);
     setMessage("");
+  }
+
+  function changeName(value: string) {
+    setName(value);
+    updatePlan((current) => ({ ...current, name: value }));
+  }
+
+  function changeInstruction(value: string) {
+    setInstruction(value);
+    updatePlan((current) => ({ ...current, instruction: value }));
+  }
+
+  function confirmDiscard(action: string): boolean {
+    return !isDirty || window.confirm(`Discard unsaved changes before ${action}?`);
+  }
+
+  function generatePlan() {
+    setMessage("");
+    if (plan && isDirty && !confirmDiscard("generating a new plan")) return;
+    setPlannerState("planning");
+    window.setTimeout(() => {
+      const generated = createPlan(name, instruction);
+      setPlan(generated);
+      setName(generated.name);
+      setSavedSnapshot(null);
+      setPlannerState("ready");
+      setMessage(hasMatchingScenario(instruction)
+        ? "A matching illustrative plan was created by the deterministic local planner."
+        : "No example matched. A clearly labelled generic sample plan was created locally; it is not an AI interpretation.");
+    }, 250);
   }
 
   function updateStep(stepId: string, changes: Partial<WorkflowStep>) {
@@ -86,111 +166,162 @@ export default function WorkflowBuilder() {
     updatePlan((current) => ({ ...current, steps: normalizeStepOrder(steps) }));
   }
 
+  function commitDrafts(next: WorkflowPlan[], success: string) {
+    if (!canWriteStorage) {
+      setStorageError("Saving is paused because stored data could not be read safely. Your existing data has not been changed.");
+      return false;
+    }
+    try {
+      persistDrafts(next);
+      const result = loadDrafts();
+      setDrafts(result.drafts);
+      setCanWriteStorage(result.canWrite);
+      setStorageError(result.issue ?? "");
+      setMessage(success);
+      return true;
+    } catch (error) {
+      setStorageError(error instanceof WorkflowStorageError ? error.message : "Could not update browser storage.");
+      return false;
+    }
+  }
+
   function saveDraft() {
     if (!plan) return;
-    const errors = validateWorkflow(plan).errors;
-    if (errors.length) {
-      setMessage("Fix the validation items before saving this draft.");
+    const latest = loadDrafts();
+    if (!latest.canWrite) {
+      setStorageError(latest.issue ?? "Saved data cannot be safely updated.");
+      setCanWriteStorage(false);
+      return;
+    }
+    const existing = latest.drafts.find((draft) => draft.id === plan.id);
+    const baseline = savedSnapshot ? JSON.parse(savedSnapshot) as WorkflowPlan : null;
+    if (existing && (!baseline || JSON.stringify(existing) !== savedSnapshot)) {
+      setStorageError("A saved workflow with this ID changed since it was loaded. Reload it before saving to avoid overwriting newer edits.");
+      return;
+    }
+    if (!existing && baseline) {
+      setStorageError("This workflow was removed from saved drafts while you were editing. Save a duplicate with a new ID to keep your changes.");
       return;
     }
     const updated = { ...plan, status: "draft" as const, updatedAt: new Date().toISOString() };
-    const next = [updated, ...drafts.filter((draft) => draft.id !== updated.id)];
-    try {
-      writeDrafts(next);
+    const next = existing ? latest.drafts.map((draft) => draft.id === updated.id ? updated : draft) : [updated, ...latest.drafts];
+    if (commitDrafts(next, "Workflow draft saved locally.")) {
       setPlan(updated);
-      setDrafts(next);
-      setStorageError("");
-      setMessage("Draft saved in this browser.");
-    } catch {
-      setStorageError("Could not save to browser storage. Check available storage and try again.");
+      setName(updated.name);
+      setSavedSnapshot(JSON.stringify(updated));
     }
   }
 
   function loadDraft(draft: WorkflowPlan) {
+    if (!confirmDiscard("loading another workflow")) return;
     setPlan(draft);
     setName(draft.name);
     setInstruction(draft.instruction);
+    setSavedSnapshot(JSON.stringify(draft));
     setPlannerState("ready");
     setShowDrafts(false);
     setMessage(`Loaded “${draft.name}”.`);
   }
 
+  function duplicateDraft(draft: WorkflowPlan) {
+    if (!confirmDiscard("duplicating this workflow")) return;
+    const now = new Date().toISOString();
+    const duplicate: WorkflowPlan = { ...draft, id: createId(), name: `${draft.name} copy`, steps: draft.steps.map((step) => ({ ...step, id: createId(), inputs: { ...step.inputs } })), createdAt: now, updatedAt: now };
+    setPlan(duplicate);
+    setName(duplicate.name);
+    setInstruction(duplicate.instruction);
+    setSavedSnapshot(null);
+    setPlannerState("ready");
+    setShowDrafts(false);
+    setMessage("Duplicate created as a new unsaved draft. Save it to add it to the list.");
+  }
+
   function deleteDraft(draft: WorkflowPlan) {
+    if (plan?.id === draft.id && !confirmDiscard("deleting this workflow")) return;
     if (!window.confirm(`Delete the saved draft “${draft.name}”? This cannot be undone.`)) return;
-    const next = drafts.filter((item) => item.id !== draft.id);
-    try {
-      writeDrafts(next);
-      setDrafts(next);
-      if (plan?.id === draft.id) setPlan(null);
-      setMessage(`Deleted “${draft.name}”.`);
-    } catch {
-      setStorageError("Could not update browser storage. The saved draft was not deleted.");
+    const latest = loadDrafts();
+    if (!latest.canWrite) {
+      setStorageError(latest.issue ?? "Saved data cannot be safely updated.");
+      setCanWriteStorage(false);
+      return;
+    }
+    if (!latest.drafts.some((item) => item.id === draft.id)) {
+      setDrafts(latest.drafts);
+      setMessage("This workflow was already removed from saved drafts.");
+      return;
+    }
+    if (commitDrafts(latest.drafts.filter((item) => item.id !== draft.id), `Deleted “${draft.name}”.`)) {
+      if (plan?.id === draft.id) {
+        setPlan(null); setName(""); setInstruction(""); setSavedSnapshot(null); setPlannerState("idle");
+      }
     }
   }
 
   function startNew() {
-    setPlan(null);
-    setName("");
-    setInstruction("");
-    setPlannerState("idle");
-    setMessage("");
-    setShowDrafts(false);
+    if (!confirmDiscard("starting a new workflow")) return;
+    setPlan(null); setName(""); setInstruction(""); setSavedSnapshot(null); setPlannerState("idle"); setMessage(""); setShowDrafts(false);
   }
 
-  return (
-    <div className="mx-auto max-w-[1440px] space-y-6 px-5 py-7 sm:px-8 lg:px-10 lg:py-8">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.13em] text-[#84919a]">Build and review</p>
-          <h1 className="mt-2 text-[27px] font-semibold tracking-[-0.045em] text-[#1d2b34] sm:text-[30px]">Workflow builder</h1>
-          <p className="mt-1.5 text-[13px] text-[#78858d]">Turn a business instruction into an editable, structured workflow draft.</p>
+  const inputErrors = (step: WorkflowStep) => validation?.errors.filter((issue) => issue.stepId === step.id && issue.inputKey !== undefined) ?? [];
+
+  return <div className={visible ? "mx-auto max-w-[1440px] space-y-5 px-5 py-6 sm:px-8 lg:px-10" : "hidden"}>
+    <div className="flex flex-wrap items-end justify-between gap-4">
+      <div><p className="text-[10px] font-semibold uppercase tracking-[0.13em] text-[#84919a]">Build and review</p><h1 className="mt-1.5 text-[25px] font-semibold tracking-[-0.04em] text-[#1d2b34]">Workflow builder</h1><p className="mt-1 text-[12px] text-[#78858d]">Translate an instruction into an editable, structured workflow draft.</p></div>
+      <div className="flex gap-2">
+        <div className="relative"><button onClick={() => setShowDrafts((open) => !open)} aria-expanded={showDrafts} className="inline-flex h-9 items-center gap-2 rounded-md border border-[#dfe5e8] bg-white px-3 text-[11px] font-medium text-[#53646e] hover:bg-[#f8f9fa]"><FileText size={14} /> Saved workflows <span className="rounded bg-[#f1f4f5] px-1.5 py-0.5 text-[10px]">{drafts.length}</span><ChevronDown size={13} /></button>
+          {showDrafts && <div className="absolute right-0 z-30 mt-2 w-[min(410px,calc(100vw-2rem))] rounded-lg border border-[#e1e6e8] bg-white p-2 shadow-lg"><div className="flex items-center justify-between px-2 py-1.5"><p className="text-[11px] font-semibold text-[#53616a]">Saved in this browser</p><button aria-label="Close saved workflows" onClick={() => setShowDrafts(false)} className="rounded p-1 text-[#86939a] hover:bg-[#f3f5f6]"><X size={14} /></button></div>
+            {!isStorageReady ? <p className="p-3 text-xs text-[#87939b]">Loading saved workflows…</p> : drafts.length === 0 ? <p className="p-3 text-xs text-[#87939b]">No saved workflows yet. Generate a plan and save it to get started.</p> : <div className="max-h-80 overflow-y-auto">{drafts.map((draft) => <div key={draft.id} className="flex items-center gap-2 rounded-md px-2 py-2 hover:bg-[#f7f9fa]"><button onClick={() => loadDraft(draft)} className="min-w-0 flex-1 text-left"><span className="block truncate text-xs font-medium text-[#35444d]">{draft.name}</span><span className="mt-1 flex flex-wrap items-center gap-x-2 text-[9px] text-[#929da4]"><span className="rounded bg-[#f1f4f5] px-1.5 py-0.5">Draft</span><span>{draft.steps.length} steps</span><span>Updated {formatUpdatedAt(draft.updatedAt)}</span></span></button><button onClick={() => duplicateDraft(draft)} aria-label={`Duplicate ${draft.name}`} title="Duplicate" className="rounded p-1.5 text-[#71828b] hover:bg-[#edf2f4]"><Copy size={13} /></button><button onClick={() => deleteDraft(draft)} aria-label={`Delete ${draft.name}`} title="Delete" className="rounded p-1.5 text-[#9b7370] hover:bg-[#f8efee]"><Trash2 size={13} /></button></div>)}</div>}
+          </div>}
         </div>
-        <div className="flex gap-2">
-          <div className="relative">
-            <button onClick={() => setShowDrafts((value) => !value)} className="inline-flex h-9 items-center gap-2 rounded-md border border-[#dfe5e8] bg-white px-3 text-[12px] font-medium text-[#53646e] hover:bg-[#f8f9fa]">
-              <FileText size={14} /> Saved drafts <span className="rounded bg-[#f1f4f5] px-1.5 py-0.5 text-[10px]">{drafts.length}</span><ChevronDown size={13} />
-            </button>
-            {showDrafts && <div className="absolute right-0 z-20 mt-2 w-[min(360px,calc(100vw-2.5rem))] rounded-lg border border-[#e1e6e8] bg-white p-2 shadow-lg">
-              <div className="flex items-center justify-between px-2 py-1.5"><p className="text-[11px] font-semibold text-[#53616a]">Saved in this browser</p><button aria-label="Close saved drafts" onClick={() => setShowDrafts(false)} className="rounded p-1 text-[#86939a] hover:bg-[#f3f5f6]"><X size={14} /></button></div>
-              {!isStorageReady ? <p className="p-3 text-xs text-[#87939b]">Loading drafts…</p> : drafts.length === 0 ? <p className="p-3 text-xs text-[#87939b]">No saved drafts yet.</p> : <div className="max-h-72 overflow-y-auto">{drafts.map((draft) => <div key={draft.id} className="flex items-center gap-2 rounded-md px-2 py-2 hover:bg-[#f7f9fa]"><button onClick={() => loadDraft(draft)} className="min-w-0 flex-1 text-left"><span className="block truncate text-xs font-medium text-[#35444d]">{draft.name}</span><span className="mt-1 block text-[10px] text-[#929da4]">{draft.steps.length} steps · Updated {formatUpdatedAt(draft.updatedAt)}</span></button><button aria-label={`Delete ${draft.name}`} onClick={() => deleteDraft(draft)} className="rounded p-1.5 text-[#9b7370] hover:bg-[#f8efee]"><Trash2 size={14} /></button></div>)}</div>}
-            </div>}
-          </div>
-          <button onClick={startNew} className="inline-flex h-9 items-center gap-2 rounded-md bg-[#203d4e] px-3.5 text-[12px] font-semibold text-white hover:bg-[#294d61]"><FilePlus2 size={14} /> New workflow</button>
-        </div>
-      </div>
-
-      <div aria-label="Workflow lifecycle" className="overflow-x-auto rounded-lg border border-[#e2e7e9] bg-white px-4 py-3">
-        <div className="flex min-w-[640px] items-center justify-between gap-2">{lifecycle.map((stage, index) => <div key={stage} className="flex flex-1 items-center gap-2"><div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold ${index < 2 ? "border-[#b9cbd3] bg-[#eef3f5] text-[#365466]" : "border-[#e3e7e9] bg-[#fafbfb] text-[#9aa4aa]"}`}>{index < 2 ? <Check size={13} /> : `0${index + 1}`}</div><div className="min-w-0"><p className={`text-[11px] font-semibold ${index < 2 ? "text-[#435c6a]" : "text-[#87939b]"}`}>{stage}</p>{index > 1 && <p className="text-[9px] text-[#a0a9ae]">Planned</p>}</div>{index < lifecycle.length - 1 && <div className="mx-1 h-px flex-1 bg-[#e8ecee]" />}</div>)}</div>
-      </div>
-
-      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_330px]">
-        <div className="space-y-5">
-          <section className="overflow-hidden rounded-lg border border-[#dfe5e8] bg-white shadow-[0_1px_2px_rgba(20,35,45,0.03)]">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#edf0f1] px-5 py-4 sm:px-6"><div><div className="flex items-center gap-2 text-[13px] font-semibold text-[#263640]"><Workflow size={15} className="text-[#557181]" /> Workflow request</div><p className="mt-1 text-[11px] text-[#87939b]">Describe the outcome and give this workflow a name.</p></div><span className="rounded border border-[#e7ebed] bg-[#fafbfb] px-2 py-1 text-[10px] text-[#87939b]">Local prototype planner</span></div>
-            <div className="space-y-4 p-5 sm:p-6">
-              <div><label htmlFor="workflow-name" className="mb-1.5 block text-[11px] font-semibold text-[#4b5b65]">Workflow name</label><input id="workflow-name" value={name} onChange={(event) => { setName(event.target.value); updatePlan((current) => ({ ...current, name: event.target.value })); }} placeholder="e.g. Customer quotation request" className="h-10 w-full rounded-md border border-[#e0e5e7] bg-white px-3 text-[13px] text-[#34434c] outline-none placeholder:text-[#a2acb2] focus:border-[#8199a5] focus:ring-2 focus:ring-[#e8eff2]" /></div>
-              <div><div className="mb-1.5 flex items-center justify-between"><label htmlFor="workflow-instruction" className="text-[11px] font-semibold text-[#4b5b65]">Business instruction</label><span className="text-[10px] text-[#9aa4aa]">Natural language</span></div><textarea id="workflow-instruction" value={instruction} onChange={(event) => { setInstruction(event.target.value); updatePlan((current) => ({ ...current, instruction: event.target.value })); }} rows={4} placeholder="Describe the request, the work that should happen, and the desired outcome…" className="w-full resize-y rounded-md border border-[#e0e5e7] bg-white px-3 py-2.5 text-[13px] leading-5 text-[#34434c] outline-none placeholder:text-[#a2acb2] focus:border-[#8199a5] focus:ring-2 focus:ring-[#e8eff2]" /></div>
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#edf0f1] pt-4"><p className="max-w-lg text-[10px] leading-4 text-[#87939b]">Local example planner only. No AI model, backend, or external actions are connected.</p><button onClick={generatePlan} disabled={plannerState === "planning"} className="inline-flex h-9 items-center gap-2 rounded-md bg-[#203d4e] px-4 text-[12px] font-semibold text-white transition hover:bg-[#294d61] disabled:opacity-60">{plannerState === "planning" ? <LoaderCircle size={14} className="animate-spin" /> : <ArrowRight size={14} />}{plannerState === "planning" ? "Building plan…" : "Generate workflow plan"}</button></div>
-              <div className="border-t border-[#f0f2f3] pt-3"><p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.1em] text-[#97a1a7]">Start with an example</p><div className="flex flex-wrap gap-2">{EXAMPLE_INSTRUCTIONS.map((example, index) => <button key={example} onClick={() => { setInstruction(example); if (!name.trim()) setName(["Customer quotation request", "Customer support request", "Employee onboarding", "Purchase order approval", "Sales follow-up"][index]); updatePlan((current) => ({ ...current, instruction: example })); }} className="rounded border border-[#e4e9eb] bg-[#fbfcfc] px-2.5 py-1.5 text-left text-[10px] text-[#61717a] hover:border-[#cbd7dc] hover:bg-[#f5f8f9]">{["Quotation", "Customer support", "Employee onboarding", "Purchase order", "Sales follow-up"][index]}</button>)}</div></div>
-            </div>
-          </section>
-
-          {message && <div role="status" className={`flex items-center gap-2 rounded-md border px-3 py-2.5 text-[11px] ${message.startsWith("Fix") ? "border-[#edd8d4] bg-[#fcf5f4] text-[#9a6058]" : "border-[#dce7e3] bg-[#f5faf7] text-[#49665a]"}`}><Check size={14} />{message}</div>}
-          {storageError && <div role="alert" className="flex items-start gap-2 rounded-md border border-[#edd8d4] bg-[#fcf5f4] p-3 text-[11px] leading-4 text-[#925c55]"><AlertCircle size={14} className="mt-0.5 shrink-0" />{storageError}</div>}
-
-          {plan && <section className="overflow-hidden rounded-lg border border-[#dfe5e8] bg-white">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#edf0f1] px-5 py-4 sm:px-6"><div><div className="flex flex-wrap items-center gap-2"><h2 className="text-[14px] font-semibold text-[#293943]">Plan editor</h2><span className="rounded border border-[#e7ebed] bg-[#fafbfb] px-2 py-0.5 text-[9px] uppercase tracking-wide text-[#87939b]">Editable draft</span></div><p className="mt-1 text-[11px] text-[#87939b]">{plan.steps.length} steps · Reorder and edit each step before saving.</p></div><button onClick={() => updatePlan((current) => ({ ...current, steps: normalizeStepOrder([...current.steps, newStep(current.steps.length + 1)]) }))} className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#dfe5e8] bg-white px-3 text-[11px] font-semibold text-[#496373] hover:bg-[#f7f9fa]"><Plus size={14} /> Add step</button></div>
-            {plan.steps.length === 0 ? <div className="p-10 text-center"><p className="text-[13px] font-medium text-[#586972]">No steps in this plan</p><p className="mt-1 text-[11px] text-[#96a0a6]">Add a step to continue editing.</p></div> : <ol className="divide-y divide-[#edf0f1]">{plan.steps.map((step, index) => <li key={step.id} className="p-4 sm:p-5"><div className="flex items-start gap-3"><span className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#eef3f5] text-[11px] font-semibold text-[#496575]">{String(index + 1).padStart(2, "0")}</span><div className="min-w-0 flex-1 space-y-3"><div className="grid gap-3 md:grid-cols-2"><div><label htmlFor={`step-name-${step.id}`} className="mb-1 block text-[9px] font-semibold uppercase tracking-wide text-[#8b979e]">Step name</label><input id={`step-name-${step.id}`} value={step.name} onChange={(event) => updateStep(step.id, { name: event.target.value })} className="h-8 w-full rounded border border-[#e5e9eb] px-2.5 text-[12px] font-semibold text-[#35444d] outline-none focus:border-[#8ca0aa]" /></div><div><label htmlFor={`step-action-${step.id}`} className="mb-1 block text-[9px] font-semibold uppercase tracking-wide text-[#8b979e]">Action type</label><select id={`step-action-${step.id}`} value={step.actionType} onChange={(event) => updateStep(step.id, { actionType: event.target.value as WorkflowActionType, status: "configured" })} className="h-8 w-full rounded border border-[#e5e9eb] bg-white px-2 text-[11px] text-[#52636d] outline-none focus:border-[#8ca0aa]">{actionTypes.map((type) => <option key={type} value={type}>{ACTION_LABELS[type]}</option>)}</select></div></div><div className="grid gap-3 md:grid-cols-2"><div><label htmlFor={`step-description-${step.id}`} className="mb-1 block text-[9px] font-semibold uppercase tracking-wide text-[#8b979e]">Description</label><textarea id={`step-description-${step.id}`} value={step.description} onChange={(event) => updateStep(step.id, { description: event.target.value, status: "configured" })} rows={2} className="w-full resize-y rounded border border-[#e5e9eb] px-2.5 py-2 text-[11px] leading-4 text-[#53636c] outline-none focus:border-[#8ca0aa]" /></div><div className="space-y-3"><div><label htmlFor={`step-role-${step.id}`} className="mb-1 block text-[9px] font-semibold uppercase tracking-wide text-[#8b979e]">Responsible role</label><input id={`step-role-${step.id}`} value={step.assignedRole} onChange={(event) => updateStep(step.id, { assignedRole: event.target.value, status: "configured" })} className="h-8 w-full rounded border border-[#e5e9eb] px-2.5 text-[11px] text-[#53636c] outline-none focus:border-[#8ca0aa]" /></div><div><label htmlFor={`step-output-${step.id}`} className="mb-1 block text-[9px] font-semibold uppercase tracking-wide text-[#8b979e]">Expected output</label><input id={`step-output-${step.id}`} value={step.expectedOutput} onChange={(event) => updateStep(step.id, { expectedOutput: event.target.value, status: "configured" })} className="h-8 w-full rounded border border-[#e5e9eb] px-2.5 text-[11px] text-[#53636c] outline-none focus:border-[#8ca0aa]" /></div></div></div><div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[10px] text-[#89959c]"><span><strong className="font-medium text-[#667780]">Inputs:</strong> {Object.keys(step.inputs).length ? Object.entries(step.inputs).map(([key, value]) => `${key}: ${String(value)}`).join(" · ") : "None specified"}</span><span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-[#b3bec3]" />{step.status.replaceAll("_", " ")}</span></div></div><div className="flex shrink-0 flex-col gap-1"><button aria-label={`Move ${step.name} up`} disabled={index === 0} onClick={() => moveStep(index, -1)} className="rounded p-1.5 text-[#75858e] hover:bg-[#f1f4f5] disabled:opacity-30"><ArrowUp size={14} /></button><button aria-label={`Move ${step.name} down`} disabled={index === plan.steps.length - 1} onClick={() => moveStep(index, 1)} className="rounded p-1.5 text-[#75858e] hover:bg-[#f1f4f5] disabled:opacity-30"><ArrowDown size={14} /></button><button aria-label={`Delete ${step.name}`} onClick={() => updatePlan((current) => ({ ...current, steps: normalizeStepOrder(current.steps.filter((item) => item.id !== step.id)) }))} className="rounded p-1.5 text-[#9b7370] hover:bg-[#f8efee]"><Trash2 size={14} /></button></div></div></li>)}</ol>}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#edf0f1] bg-[#fbfcfc] px-5 py-3.5 sm:px-6"><span className="text-[10px] text-[#929da4]">Draft · {plan.steps.length} steps · Updated {formatUpdatedAt(plan.updatedAt)}</span><button onClick={saveDraft} disabled={!isStorageReady} className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#203d4e] px-3 text-[11px] font-semibold text-white hover:bg-[#294d61] disabled:opacity-50"><Save size={13} /> Save draft</button></div>
-          </section>}
-        </div>
-
-        <aside className="space-y-4 xl:sticky xl:top-5">
-          <section className="rounded-lg border border-[#dfe5e8] bg-white p-4"><div className="flex items-center gap-2"><Workflow size={15} className="text-[#557181]" /><h2 className="text-[12px] font-semibold text-[#35444d]">Workflow summary</h2></div>{plan ? <div className="mt-4 space-y-3"><div><p className="text-[9px] font-semibold uppercase tracking-wide text-[#97a1a7]">Name</p><p className="mt-1 break-words text-[12px] font-medium text-[#43525b]">{plan.name || "Untitled workflow"}</p></div><div className="grid grid-cols-2 gap-3"><div><p className="text-[9px] font-semibold uppercase tracking-wide text-[#97a1a7]">Steps</p><p className="mt-1 text-[12px] font-medium text-[#43525b]">{plan.steps.length}</p></div><div><p className="text-[9px] font-semibold uppercase tracking-wide text-[#97a1a7]">Status</p><p className="mt-1 inline-flex items-center gap-1.5 text-[11px] font-medium text-[#9a7747]"><span className="h-1.5 w-1.5 rounded-full bg-[#c29354]" />Draft</p></div></div><div><p className="text-[9px] font-semibold uppercase tracking-wide text-[#97a1a7]">Planning mode</p><p className="mt-1 text-[11px] text-[#596a73]">Local example planner</p></div><div className="border-t border-[#edf0f1] pt-3"><p className="text-[9px] font-semibold uppercase tracking-wide text-[#97a1a7]">Local validation</p>{validation?.valid ? <p className="mt-1.5 inline-flex items-center gap-1.5 text-[10px] text-[#5d8068]"><Check size={13} /> Required fields complete</p> : <div className="mt-1.5 space-y-1">{(validation?.errors ?? ["Generate a plan to begin validation."]).map((error) => <p key={error} className="flex items-start gap-1.5 text-[10px] leading-4 text-[#9b655e]"><AlertCircle size={12} className="mt-0.5 shrink-0" />{error}</p>)}</div>}<p className="mt-2 text-[9px] leading-4 text-[#9aa4aa]">Checks required draft fields only. Permissions and business policies are not enforced.</p></div></div> : <p className="mt-3 text-[11px] leading-5 text-[#929da4]">Generate a plan to see its name, step count, draft status, and local validation.</p>}</section>
-          {plan && <section className="rounded-lg border border-[#dfe5e8] bg-white p-4"><div className="flex items-center gap-2"><ShieldCheck size={15} className="text-[#788b94]" /><h2 className="text-[12px] font-semibold text-[#35444d]">Execution properties</h2><span className="ml-auto text-[9px] text-[#99a3a9]">Draft settings</span></div><div className="mt-4 space-y-3"><div><label htmlFor="workflow-priority" className="mb-1 block text-[10px] font-medium text-[#718089]">Priority</label><select id="workflow-priority" value={plan.settings.priority} onChange={(event) => updatePlan((current) => ({ ...current, settings: { ...current.settings, priority: event.target.value as WorkflowPlan["settings"]["priority"] } }))} className="h-8 w-full rounded border border-[#e5e9eb] bg-white px-2 text-[11px] text-[#53636d]"><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></div><label className="flex cursor-pointer items-start gap-2 text-[10px] leading-4 text-[#596a73]"><input type="checkbox" checked={plan.settings.approvalRequired} onChange={(event) => updatePlan((current) => ({ ...current, settings: { ...current.settings, approvalRequired: event.target.checked } }))} className="mt-0.5 accent-[#36586a]" />Human approval required before any future execution</label><div><label htmlFor="workflow-retries" className="mb-1 block text-[10px] font-medium text-[#718089]">Retry limit (planned)</label><select id="workflow-retries" value={plan.settings.retryLimit} onChange={(event) => updatePlan((current) => ({ ...current, settings: { ...current.settings, retryLimit: Number(event.target.value) } }))} className="h-8 w-full rounded border border-[#e5e9eb] bg-white px-2 text-[11px] text-[#53636d]"><option value={0}>0 retries</option><option value={1}>1 retry</option><option value={2}>2 retries</option><option value={3}>3 retries</option></select></div></div></section>}
-          <div className="flex items-start gap-2 rounded-md border border-[#e5e9eb] bg-[#fafbfb] p-3"><CircleHelp size={14} className="mt-0.5 shrink-0 text-[#8b989f]" /><p className="text-[10px] leading-4 text-[#87939b]">Approve, execute, and monitor are planned stages. This prototype only creates, edits, validates, and saves local drafts.</p></div>
-        </aside>
+        <button onClick={startNew} className="inline-flex h-9 items-center gap-2 rounded-md bg-[#203d4e] px-3.5 text-[11px] font-semibold text-white hover:bg-[#294d61]"><FilePlus2 size={14} /> New workflow</button>
       </div>
     </div>
-  );
+
+    <section aria-label="Workflow lifecycle" className="overflow-x-auto rounded-md border border-[#e2e7e9] bg-white px-3 py-3"><ol className="flex min-w-[650px] items-center">{lifecycle.map((stage, index) => {
+      let state: StageState = "Planned";
+      if (index === 0) state = instruction.trim() ? "Completed" : "Not started";
+      if (index === 1) state = plan ? "Completed" : instruction.trim() ? "In progress" : "Not started";
+      if (index === 2) state = !plan ? "Not started" : validation?.valid ? "Completed" : "Blocked";
+      return <li key={stage} className="flex min-w-0 flex-1 items-center gap-2"><span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[9px] font-semibold ${state === "Completed" ? "border-[#b9cbd3] bg-[#eef3f5] text-[#365466]" : state === "In progress" ? "border-[#d8c59f] bg-[#faf5e9] text-[#8c713c]" : state === "Blocked" ? "border-[#e5c3be] bg-[#fcf2f0] text-[#a25e56]" : "border-[#e3e7e9] bg-[#fafbfb] text-[#9aa4aa]"}`}>{state === "Completed" ? <Check size={12} /> : `0${index + 1}`}</span><span className="min-w-0"><span className="block text-[10px] font-semibold text-[#465760]">{stage}</span><span className={`block text-[9px] ${state === "Planned" ? "text-[#98a2a8]" : state === "Blocked" ? "text-[#a25e56]" : "text-[#87939b]"}`}>{state === "Planned" ? "Planned capability" : state}</span></span>{index < lifecycle.length - 1 && <span className="mx-1 h-px flex-1 bg-[#e8ecee]" />}</li>;
+    })}</ol></section>
+
+    <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_310px]">
+      <div className="space-y-4">
+        <section className="overflow-hidden rounded-md border border-[#dfe5e8] bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#edf0f1] px-4 py-3.5 sm:px-5"><div><h2 className="flex items-center gap-2 text-[12px] font-semibold text-[#263640]"><Workflow size={14} className="text-[#557181]" /> Workflow request</h2><p className="mt-1 text-[10px] text-[#87939b]">Describe the desired outcome and choose a name.</p></div><span className="rounded border border-[#e7ebed] bg-[#fafbfb] px-2 py-1 text-[9px] text-[#87939b]">Deterministic local planner</span></div>
+          <div className="space-y-3.5 p-4 sm:p-5"><div><label htmlFor="workflow-name" className="mb-1 block text-[10px] font-semibold text-[#4b5b65]">Workflow name</label><input id="workflow-name" value={name} onChange={(event) => changeName(event.target.value)} aria-invalid={Boolean(validation && issueFor(validation.errors, "name").length)} aria-describedby="workflow-name-error" placeholder="e.g. Customer quotation request" className="h-9 w-full rounded border border-[#e0e5e7] px-3 text-[12px] text-[#34434c] outline-none placeholder:text-[#a2acb2] focus:border-[#8199a5]" />{validation && issueFor(validation.errors, "name").map((issue) => <p id="workflow-name-error" key={issue.message} className="mt-1 text-[10px] text-[#a25e56]">{issue.message}</p>)}</div>
+            <div><label htmlFor="workflow-instruction" className="mb-1 block text-[10px] font-semibold text-[#4b5b65]">Business instruction</label><textarea id="workflow-instruction" value={instruction} onChange={(event) => changeInstruction(event.target.value)} rows={3} aria-invalid={Boolean(validation && issueFor(validation.errors, "instruction").length)} placeholder="Describe the request, work to be done, and desired outcome…" className="w-full resize-y rounded border border-[#e0e5e7] px-3 py-2 text-[12px] leading-5 text-[#34434c] outline-none placeholder:text-[#a2acb2] focus:border-[#8199a5]" />{validation && issueFor(validation.errors, "instruction").map((issue) => <p key={issue.message} className="mt-1 text-[10px] text-[#a25e56]">{issue.message}</p>)}</div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#edf0f1] pt-3"><p className="max-w-xl text-[10px] leading-4 text-[#87939b]">This planner matches predefined examples. It does not use an LLM or interpret arbitrary instructions.</p><button onClick={generatePlan} disabled={plannerState === "planning"} className="inline-flex h-8 items-center gap-2 rounded bg-[#203d4e] px-3.5 text-[11px] font-semibold text-white hover:bg-[#294d61] disabled:opacity-60">{plannerState === "planning" ? <LoaderCircle size={13} className="animate-spin" /> : <ArrowRight size={13} />}{plannerState === "planning" ? "Preparing sample…" : "Generate workflow plan"}</button></div>
+            <div className="border-t border-[#f0f2f3] pt-3"><p className="mb-2 text-[9px] font-semibold uppercase tracking-[0.1em] text-[#97a1a7]">Example instructions</p><div className="flex flex-wrap gap-1.5">{EXAMPLE_INSTRUCTIONS.map((example, index) => <button key={example} onClick={() => { if (plan && isDirty) { if (!confirmDiscard("choosing an example")) return; setPlan(null); setSavedSnapshot(null); setPlannerState("idle"); } changeInstruction(example); if (!name.trim()) changeName(["Customer quotation request", "Customer support request", "Employee onboarding", "Purchase order approval", "Sales follow-up"][index]); }} className="rounded border border-[#e4e9eb] bg-[#fbfcfc] px-2 py-1.5 text-left text-[9px] text-[#61717a] hover:border-[#cbd7dc] hover:bg-[#f5f8f9]">{["Quotation", "Customer support", "Employee onboarding", "Purchase order", "Sales follow-up"][index]}</button>)}</div></div>
+          </div>
+        </section>
+
+        {message && <div role="status" className="flex items-start gap-2 rounded border border-[#dce7e3] bg-[#f5faf7] px-3 py-2 text-[10px] leading-4 text-[#49665a]"><Check size={13} className="mt-0.5 shrink-0" />{message}</div>}
+        {storageError && <div role="alert" className="flex items-start gap-2 rounded border border-[#edd8d4] bg-[#fcf5f4] px-3 py-2.5 text-[10px] leading-4 text-[#925c55]"><AlertCircle size={13} className="mt-0.5 shrink-0" />{storageError}</div>}
+
+        {!plan && <section className="rounded-md border border-dashed border-[#d9e0e3] bg-white px-5 py-8 text-center"><div className="mx-auto flex h-9 w-9 items-center justify-center rounded bg-[#eef3f5] text-[#496575]"><Workflow size={17} /></div><h2 className="mt-3 text-[12px] font-semibold text-[#44545d]">Your plan will appear here</h2><p className="mx-auto mt-1 max-w-md text-[10px] leading-4 text-[#87939b]">Enter an instruction or choose an example, then generate a sample plan to configure its steps.</p></section>}
+
+        {plan && <section className="overflow-hidden rounded-md border border-[#dfe5e8] bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#edf0f1] px-4 py-3 sm:px-5"><div><h2 className="text-[12px] font-semibold text-[#293943]">Plan editor <span className="ml-1.5 rounded border border-[#e7ebed] bg-[#fafbfb] px-1.5 py-0.5 text-[8px] font-medium uppercase tracking-wide text-[#87939b]">Draft</span></h2><p className="mt-1 text-[10px] text-[#87939b]">{plan.steps.length} step{plan.steps.length === 1 ? "" : "s"} · Edit configuration before saving.</p></div><button onClick={() => updatePlan((current) => ({ ...current, steps: normalizeStepOrder([...current.steps, newStep(current.steps.length + 1)]) }))} className="inline-flex h-7 items-center gap-1 rounded border border-[#dfe5e8] px-2.5 text-[10px] font-semibold text-[#496373] hover:bg-[#f7f9fa]"><Plus size={12} /> Add step</button></div>
+          {plan.steps.length === 0 ? <div className="px-5 py-8 text-center"><p className="text-[11px] font-medium text-[#586972]">No steps in this draft.</p><p className="mt-1 text-[10px] text-[#96a0a6]">Add a step to continue.</p></div> : <ol className="divide-y divide-[#edf0f1]">{plan.steps.map((step, index) => {
+            const errors = validation?.errors.filter((issue) => issue.stepId === step.id) ?? [];
+            return <li key={step.id} className="p-3.5 sm:p-4"><div className="flex items-start gap-2.5"><span className="mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded bg-[#eef3f5] text-[9px] font-semibold text-[#496575]">{String(index + 1).padStart(2, "0")}</span><div className="min-w-0 flex-1 space-y-3">
+              <div className="grid gap-2.5 md:grid-cols-2"><div><label htmlFor={`step-name-${step.id}`} className="mb-1 block text-[9px] font-semibold uppercase tracking-wide text-[#8b979e]">Step name</label><input id={`step-name-${step.id}`} value={step.name} onChange={(event) => updateStep(step.id, { name: event.target.value })} aria-invalid={errors.some((issue) => issue.message.includes("needs a name"))} className="h-8 w-full rounded border border-[#e5e9eb] px-2.5 text-[11px] font-medium text-[#35444d] outline-none focus:border-[#8ca0aa]" /></div><div><label htmlFor={`step-action-${step.id}`} className="mb-1 block text-[9px] font-semibold uppercase tracking-wide text-[#8b979e]">Action type</label><select id={`step-action-${step.id}`} value={step.actionType} onChange={(event) => { const actionType = event.target.value; if (isKnownActionType(actionType)) updateStep(step.id, { actionType, status: "configured" }); }} className="h-8 w-full rounded border border-[#e5e9eb] bg-white px-2 text-[10px] text-[#52636d] outline-none focus:border-[#8ca0aa]">{actionTypes.map((type) => <option key={type} value={type}>{ACTION_LABELS[type]}</option>)}</select></div></div>
+              <div className="grid gap-2.5 md:grid-cols-2"><div><label htmlFor={`step-description-${step.id}`} className="mb-1 block text-[9px] font-semibold uppercase tracking-wide text-[#8b979e]">Description</label><textarea id={`step-description-${step.id}`} value={step.description} onChange={(event) => updateStep(step.id, { description: event.target.value })} rows={2} aria-invalid={errors.some((issue) => issue.message.includes("needs a description"))} className="w-full resize-y rounded border border-[#e5e9eb] px-2.5 py-2 text-[10px] leading-4 text-[#53636c] outline-none focus:border-[#8ca0aa]" /></div><div className="space-y-2.5"><div><label htmlFor={`step-role-${step.id}`} className="mb-1 block text-[9px] font-semibold uppercase tracking-wide text-[#8b979e]">Responsible role</label><input id={`step-role-${step.id}`} value={step.assignedRole} onChange={(event) => updateStep(step.id, { assignedRole: event.target.value })} aria-invalid={errors.some((issue) => issue.message.includes("responsible role"))} className="h-8 w-full rounded border border-[#e5e9eb] px-2.5 text-[10px] text-[#53636c] outline-none focus:border-[#8ca0aa]" /></div><div><label htmlFor={`step-output-${step.id}`} className="mb-1 block text-[9px] font-semibold uppercase tracking-wide text-[#8b979e]">Expected output</label><input id={`step-output-${step.id}`} value={step.expectedOutput} onChange={(event) => updateStep(step.id, { expectedOutput: event.target.value })} className="h-8 w-full rounded border border-[#e5e9eb] px-2.5 text-[10px] text-[#53636c] outline-none focus:border-[#8ca0aa]" /></div></div></div>
+              <div><div className="mb-1.5 flex items-center justify-between"><span className="text-[9px] font-semibold uppercase tracking-wide text-[#8b979e]">Inputs</span><span className="text-[9px] text-[#9aa4aa]">Values accept text or JSON</span></div><StepInputsEditor inputs={step.inputs} onChange={(inputs) => updateStep(step.id, { inputs })} />{inputErrors(step).map((issue) => <p key={issue.message} role="alert" className="mt-1 text-[9px] text-[#a25e56]">{issue.message}</p>)}</div>
+              {errors.length > 0 && <div className="space-y-0.5">{errors.map((issue) => <p key={issue.message} className="text-[9px] text-[#a25e56]">{issue.message}</p>)}</div>}
+              <div className="flex flex-wrap items-center gap-3 text-[9px] text-[#89959c]"><span><strong className="font-medium text-[#667780]">Step status:</strong> {step.status.replaceAll("_", " ")}</span><span><strong className="font-medium text-[#667780]">Position:</strong> {step.order}</span></div>
+            </div><div className="flex shrink-0 flex-col gap-1"><button aria-label={`Move ${step.name} up`} disabled={index === 0} onClick={() => moveStep(index, -1)} className="rounded p-1.5 text-[#75858e] hover:bg-[#f1f4f5] disabled:opacity-30"><ArrowUp size={13} /></button><button aria-label={`Move ${step.name} down`} disabled={index === plan.steps.length - 1} onClick={() => moveStep(index, 1)} className="rounded p-1.5 text-[#75858e] hover:bg-[#f1f4f5] disabled:opacity-30"><ArrowDown size={13} /></button><button aria-label={`Delete ${step.name}`} onClick={() => updatePlan((current) => ({ ...current, steps: normalizeStepOrder(current.steps.filter((item) => item.id !== step.id)) }))} className="rounded p-1.5 text-[#9b7370] hover:bg-[#f8efee]"><Trash2 size={13} /></button></div></div></li>;
+          })}</ol>}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#edf0f1] bg-[#fbfcfc] px-4 py-3 sm:px-5"><span className="text-[9px] text-[#929da4]">Draft · Created {formatUpdatedAt(plan.createdAt)} · Updated {formatUpdatedAt(plan.updatedAt)}{isDirty ? " · Unsaved changes" : ""}</span><button onClick={saveDraft} disabled={!isStorageReady || !canWriteStorage} className="inline-flex h-8 items-center gap-1.5 rounded bg-[#203d4e] px-3 text-[10px] font-semibold text-white hover:bg-[#294d61] disabled:opacity-50"><Save size={12} /> {savedSnapshot ? "Update workflow" : "Save workflow"}</button></div>
+        </section>}
+      </div>
+
+      <aside className="space-y-3 xl:sticky xl:top-4">
+        <section className="rounded-md border border-[#dfe5e8] bg-white p-3.5"><div className="flex items-center gap-2"><Workflow size={14} className="text-[#557181]" /><h2 className="text-[11px] font-semibold text-[#35444d]">Workflow summary</h2></div>{plan ? <div className="mt-3 space-y-2.5"><div><p className="text-[8px] font-semibold uppercase tracking-wide text-[#97a1a7]">Name</p><p className="mt-0.5 break-words text-[10px] font-medium text-[#43525b]">{plan.name || "Untitled workflow"}</p></div><div className="grid grid-cols-2 gap-2"><div><p className="text-[8px] font-semibold uppercase tracking-wide text-[#97a1a7]">Steps</p><p className="mt-0.5 text-[10px] text-[#43525b]">{plan.steps.length}</p></div><div><p className="text-[8px] font-semibold uppercase tracking-wide text-[#97a1a7]">Status</p><p className="mt-0.5 inline-flex items-center gap-1 text-[10px] text-[#907445]"><span className="h-1.5 w-1.5 rounded-full bg-[#c29354]" />Draft</p></div></div><div><p className="text-[8px] font-semibold uppercase tracking-wide text-[#97a1a7]">Planning mode</p><p className="mt-0.5 text-[10px] text-[#596a73]">{currentScenario ? "Predefined example" : plan ? "Generic sample" : "Not generated"}</p></div><div className="border-t border-[#edf0f1] pt-2.5"><p className="text-[8px] font-semibold uppercase tracking-wide text-[#97a1a7]">Local structural validation</p>{validation ? <><p className={`mt-1 text-[10px] font-medium ${validation.valid ? "text-[#5d8068]" : "text-[#a25e56]"}`}>{validation.summary}</p>{validation.errors.filter((issue) => issue.field === "name" || issue.field === "instruction" || issue.field === "steps" || issue.field === "settings").map((issue) => <p key={issue.message} className="mt-1 flex items-start gap-1 text-[9px] leading-3.5 text-[#9b655e]"><AlertCircle size={10} className="mt-0.5 shrink-0" />{issue.message}</p>)}</> : <p className="mt-1 text-[9px] text-[#89959c]">Generate a plan to validate its structure.</p>}<p className="mt-2 text-[8px] leading-3 text-[#9aa4aa]">Checks structure only. Security permissions and business policy are not enforced.</p></div></div> : <p className="mt-2 text-[10px] leading-4 text-[#929da4]">Enter a request and generate a sample plan to see its summary.</p>}</section>
+        {plan && <section className="rounded-md border border-[#dfe5e8] bg-white p-3.5"><div className="flex items-center gap-2"><ShieldCheck size={14} className="text-[#788b94]" /><h2 className="text-[11px] font-semibold text-[#35444d]">Execution properties</h2><span className="ml-auto text-[8px] text-[#99a3a9]">Draft settings</span></div><div className="mt-3 space-y-2.5"><div><label htmlFor="workflow-priority" className="mb-1 block text-[9px] font-medium text-[#718089]">Priority</label><select id="workflow-priority" value={plan.settings.priority} onChange={(event) => updatePlan((current) => ({ ...current, settings: { ...current.settings, priority: event.target.value as WorkflowPlan["settings"]["priority"] } }))} className="h-7 w-full rounded border border-[#e5e9eb] bg-white px-2 text-[10px] text-[#53636d]"><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></select></div><label className="flex cursor-pointer items-start gap-2 text-[9px] leading-3.5 text-[#596a73]"><input type="checkbox" checked={plan.settings.approvalRequired} onChange={(event) => updatePlan((current) => ({ ...current, settings: { ...current.settings, approvalRequired: event.target.checked } }))} className="mt-0.5 accent-[#36586a]" />Human approval is required before any future execution</label><div><label htmlFor="workflow-retries" className="mb-1 block text-[9px] font-medium text-[#718089]">Retry limit</label><select id="workflow-retries" value={plan.settings.retryLimit} onChange={(event) => updatePlan((current) => ({ ...current, settings: { ...current.settings, retryLimit: Number(event.target.value) } }))} className="h-7 w-full rounded border border-[#e5e9eb] bg-white px-2 text-[10px] text-[#53636d]">{[0, 1, 2, 3].map((value) => <option key={value} value={value}>{value} {value === 1 ? "retry" : "retries"}</option>)}</select>{validation && issueFor(validation.errors, "settings").map((issue) => <p key={issue.message} className="mt-1 text-[9px] text-[#a25e56]">{issue.message}</p>)}</div></div></section>}
+        <div className="flex items-start gap-2 rounded border border-[#e5e9eb] bg-[#fafbfb] p-2.5"><CircleHelp size={13} className="mt-0.5 shrink-0 text-[#8b989f]" /><p className="text-[9px] leading-3.5 text-[#87939b]">Approve, execute, and monitor are planned capabilities. No external actions run in this prototype.</p></div>
+      </aside>
+    </div>
+  </div>;
 }

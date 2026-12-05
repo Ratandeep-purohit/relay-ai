@@ -58,7 +58,15 @@ export interface WorkflowPlan {
 
 export interface WorkflowValidation {
   valid: boolean;
-  errors: string[];
+  errors: WorkflowValidationIssue[];
+  summary: string;
+}
+
+export interface WorkflowValidationIssue {
+  message: string;
+  field?: "name" | "instruction" | "steps" | "settings";
+  stepId?: string;
+  inputKey?: string;
 }
 
 export const WORKFLOW_STORAGE_KEY = "relay-ai.workflow-drafts.v1";
@@ -168,25 +176,51 @@ export function createPlan(name: string, instruction: string, now = new Date().t
   };
 }
 
+export function isKnownActionType(value: unknown): value is WorkflowActionType {
+  return typeof value === "string" && Object.hasOwn(ACTION_LABELS, value);
+}
+
+export function hasMatchingScenario(instruction: string): boolean {
+  const normalized = instruction.toLowerCase();
+  return scenarios.some((candidate) => candidate.keywords.some((keyword) => normalized.includes(keyword)));
+}
+
+export function isValidInputKey(key: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key) && !["__proto__", "prototype", "constructor"].includes(key);
+}
+
 export function validateWorkflow(plan: WorkflowPlan): WorkflowValidation {
-  const errors: string[] = [];
-  if (!plan.name.trim()) errors.push("Add a workflow name.");
-  if (!plan.instruction.trim()) errors.push("Add an instruction describing the requested outcome.");
-  if (plan.steps.length === 0) errors.push("Add at least one workflow step.");
+  const errors: WorkflowValidationIssue[] = [];
+  if (!plan.name.trim()) errors.push({ field: "name", message: "Add a workflow name." });
+  if (!plan.instruction.trim()) errors.push({ field: "instruction", message: "Add an instruction describing the requested outcome." });
+  if (plan.steps.length === 0) errors.push({ field: "steps", message: "Add at least one workflow step." });
+  const ids = new Set<string>();
   plan.steps.forEach((step, index) => {
-    const label = `Step ${index + 1}`;
-    if (!step.name.trim()) errors.push(`${label} needs a name.`);
-    if (!step.description.trim()) errors.push(`${label} needs a description.`);
-    if (!step.assignedRole.trim()) errors.push(`${label} needs a responsible role.`);
+    if (ids.has(step.id)) errors.push({ stepId: step.id, message: `Step ${index + 1} has a duplicate ID.` });
+    ids.add(step.id);
+    if (!isKnownActionType(step.actionType)) errors.push({ stepId: step.id, message: `Step ${index + 1} has an unsupported action type.` });
+    if (step.order !== index + 1) errors.push({ stepId: step.id, message: `Step ${index + 1} must have order ${index + 1}.` });
+    if (!step.name.trim()) errors.push({ stepId: step.id, message: `Step ${index + 1} needs a name.` });
+    if (!step.description.trim()) errors.push({ stepId: step.id, message: `Step ${index + 1} needs a description.` });
+    if (!step.assignedRole.trim()) errors.push({ stepId: step.id, message: `Step ${index + 1} needs a responsible role.` });
+    const inputKeys = Object.keys(step.inputs);
+    const seenKeys = new Set<string>();
+    inputKeys.forEach((key) => {
+      if (!isValidInputKey(key)) errors.push({ stepId: step.id, inputKey: key, message: `“${key || "(empty)"}” is not a valid input key. Use a letter or underscore first, then letters, numbers, dots, underscores, or hyphens.` });
+      if (seenKeys.has(key)) errors.push({ stepId: step.id, inputKey: key, message: `Input key “${key}” is duplicated.` });
+      seenKeys.add(key);
+    });
   });
-  return { valid: errors.length === 0, errors };
+  if (!(plan.settings.priority === "low" || plan.settings.priority === "normal" || plan.settings.priority === "high")) errors.push({ field: "settings", message: "Choose a valid workflow priority." });
+  if (typeof plan.settings.approvalRequired !== "boolean") errors.push({ field: "settings", message: "Set whether future execution requires human approval." });
+  if (!Number.isInteger(plan.settings.retryLimit) || plan.settings.retryLimit < 0 || plan.settings.retryLimit > 3) errors.push({ field: "settings", message: "Retry limit must be a whole number between 0 and 3." });
+  return { valid: errors.length === 0, errors, summary: errors.length ? `${errors.length} item${errors.length === 1 ? "" : "s"} need attention.` : "All local structural checks passed." };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const actionTypes = new Set<string>(Object.keys(ACTION_LABELS));
 const stepStatuses = new Set<WorkflowStepStatus>(["pending", "configured", "validated", "approved", "executing", "completed", "failed"]);
 
 function isWorkflow(value: unknown): value is WorkflowPlan {
@@ -194,30 +228,15 @@ function isWorkflow(value: unknown): value is WorkflowPlan {
   return typeof value.id === "string" && typeof value.name === "string" && typeof value.instruction === "string" &&
     value.status === "draft" && Array.isArray(value.steps) && typeof value.createdAt === "string" && typeof value.updatedAt === "string" &&
     isRecord(value.settings) && (value.settings.priority === "low" || value.settings.priority === "normal" || value.settings.priority === "high") &&
-    typeof value.settings.approvalRequired === "boolean" && typeof value.settings.retryLimit === "number" &&
+    typeof value.settings.approvalRequired === "boolean" && Number.isInteger(value.settings.retryLimit) && Number(value.settings.retryLimit) >= 0 && Number(value.settings.retryLimit) <= 3 &&
     value.steps.every((step) => isRecord(step) && typeof step.id === "string" && typeof step.name === "string" &&
-      typeof step.description === "string" && typeof step.assignedRole === "string" && typeof step.actionType === "string" &&
-      actionTypes.has(step.actionType) && typeof step.order === "number" && isRecord(step.inputs) &&
-      typeof step.expectedOutput === "string" && typeof step.status === "string" && stepStatuses.has(step.status as WorkflowStepStatus));
+      typeof step.description === "string" && typeof step.assignedRole === "string" && isKnownActionType(step.actionType) &&
+      typeof step.order === "number" && isRecord(step.inputs) &&
+      typeof step.expectedOutput === "string" && typeof step.status === "string" && stepStatuses.has(step.status as WorkflowStepStatus)) &&
+    new Set(value.steps.map((step) => (step as Record<string, unknown>).id)).size === value.steps.length;
 }
 
-export function readDrafts(storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = localStorage): WorkflowPlan[] {
-  const raw = storage.getItem(WORKFLOW_STORAGE_KEY);
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) throw new Error("Draft list is not an array");
-    return parsed.filter(isWorkflow).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  } catch {
-    storage.setItem(`${WORKFLOW_STORAGE_KEY}.corrupt`, raw);
-    storage.removeItem(WORKFLOW_STORAGE_KEY);
-    return [];
-  }
-}
-
-export function writeDrafts(drafts: WorkflowPlan[], storage: Pick<Storage, "setItem"> = localStorage): void {
-  storage.setItem(WORKFLOW_STORAGE_KEY, JSON.stringify(drafts));
-}
+export { isWorkflow };
 
 export function normalizeStepOrder(steps: WorkflowStep[]): WorkflowStep[] {
   return steps.map((step, index) => ({ ...step, order: index + 1 }));
