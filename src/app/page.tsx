@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import WorkflowBuilder from "./WorkflowBuilder";
 import {
   Activity,
   ArrowRight,
@@ -55,6 +56,7 @@ const stages = [
 export default function Home() {
   const [instruction, setInstruction] = useState("");
   const [showDraft, setShowDraft] = useState(false);
+  const [showBuilder, setShowBuilder] = useState(true);
 
   function createDraft() {
     if (!instruction.trim()) return;
@@ -92,7 +94,7 @@ export default function Home() {
             <p className="mb-2 px-3 text-[10px] font-semibold uppercase tracking-[0.13em] text-[#9aa3a9]">Workspace</p>
             <div className="space-y-1">
               {navigation.map((item) => (
-                <a key={item.label} href={item.label === "Overview" ? "#overview" : item.label === "Activity" ? "#activity" : "#approvals"} className={`group flex h-10 items-center gap-3 rounded-md px-3 text-[13px] transition ${item.active ? "bg-[#edf2f4] font-semibold text-[#203c4d]" : "text-[#64717a] hover:bg-[#f5f7f8] hover:text-[#26343d]"}`}>
+                <a key={item.label} href={item.label === "Overview" ? "#overview" : item.label === "Workflows" ? "#workflows" : item.label === "Activity" ? "#activity" : "#approvals"} onClick={(event) => { if (item.label === "Overview" || item.label === "Workflows") { event.preventDefault(); setShowBuilder(item.label === "Workflows"); } }} className={`group flex h-10 items-center gap-3 rounded-md px-3 text-[13px] transition ${(item.label === "Overview" ? !showBuilder : item.label === "Workflows" ? showBuilder : false) ? "bg-[#edf2f4] font-semibold text-[#203c4d]" : "text-[#64717a] hover:bg-[#f5f7f8] hover:text-[#26343d]"}`}>
                   <item.icon size={17} strokeWidth={1.8} />
                   <span>{item.label}</span>
                   {item.count && <span className="ml-auto rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#84919a]">{item.count}</span>}
@@ -125,7 +127,7 @@ export default function Home() {
             <div className="flex items-center gap-2 text-xs text-[#8b969d]">
               <span className="font-medium text-[#43525c]">Workspace</span>
               <span>/</span>
-              <span>Overview</span>
+              <span>{showBuilder ? "Workflow builder" : "Overview"}</span>
             </div>
             <div className="flex items-center gap-2 sm:gap-4">
               <div className="hidden items-center gap-2 rounded-md border border-[#e8ebed] px-2.5 py-1.5 text-[11px] text-[#87939b] sm:flex">
@@ -140,7 +142,7 @@ export default function Home() {
             </div>
           </header>
 
-          <div id="overview" className="mx-auto max-w-[1440px] space-y-7 px-5 py-8 sm:px-8 lg:px-10 lg:py-10">
+          {showBuilder ? <div id="workflows"><WorkflowBuilder /></div> : <div id="overview" className="mx-auto max-w-[1440px] space-y-7 px-5 py-8 sm:px-8 lg:px-10 lg:py-10">
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-[0.13em] text-[#84919a]">Saturday, 5 December 2026</p>
@@ -281,7 +283,7 @@ export default function Home() {
               <span>RELAY · From instructions to execution</span>
               <span className="flex items-center gap-1.5"><CircleAlert size={12} /> Prototype environment · No external actions enabled</span>
             </footer>
-          </div>
+          </div>}
         </section>
       </div>
     </main>
