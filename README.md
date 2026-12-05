@@ -4,7 +4,7 @@
 
 RELAY AI is an AI-powered workflow orchestration platform in development. It aims to turn natural-language instructions into structured workflows that can be validated, reviewed by a human when needed, and executed with clear activity history.
 
-> **Project status:** Early development. The local prototype supports deterministic example-based workflow planning, structural validation, and browser-local draft storage. AI planning, approvals, and real workflow execution are not connected.
+> **Project status:** Early development. The local prototype uses a deterministic, rule-based planning engine to turn supported business instructions into editable workflow drafts. It does not use an LLM, connect to external systems, or perform approvals or workflow execution.
 
 ## The problem
 
@@ -44,8 +44,8 @@ These are product goals, not claims that the features are already available.
 | Icons and charts | Lucide React, Recharts |
 | Backend | Python, FastAPI (planned) |
 | Local persistence | Browser localStorage (prototype); SQLite (planned) |
-| AI orchestration | Agent-based workflow planner (planned) |
-| Cloud deployment | AWS Amplify (planned; not required for local development) |
+| Planning | Local deterministic rules; future provider interface is isolated |
+| Cloud deployment | Not part of this local prototype |
 
 The initial development workflow is local-first. No AWS resources are needed to run the current frontend prototype.
 
@@ -74,6 +74,18 @@ To create a production build locally:
 npm run build
 ```
 
+Run the local planner tests with:
+
+```bash
+npm test
+```
+
+## Local planning prototype
+
+The Workflow Builder recognizes common requests to capture or extract information, create tasks, assign owners, request approvals, send notifications, schedule follow-ups, and update records. It uses transparent phrase and action rules, then records identified roles and entities, required inputs, explanations, assumptions, missing information, and clarification questions in the workflow draft. Steps include explicit dependencies and can be edited before saving.
+
+Supported phrases are not a general language model. If the planner cannot map an instruction to a known operation, it creates an unresolved step and asks for clarification. It may identify a role only when the instruction or a local rule provides a reasonable basis. The planner never verifies integrations or executes planned operations. Drafts remain in browser localStorage under the existing v1 key; validation checks local structure only.
+
 ## Repository structure
 
 ```text
@@ -84,8 +96,15 @@ src/
     page.tsx
     WorkflowBuilder.tsx
   lib/
+    dependencies.ts
+    planning/
+      extraction.ts
+      local-engine.ts
+      normalize.ts
     workflow-storage.ts
     workflows.ts
+tests/
+  planning.test.cjs
 ```
 
 ## Product principles

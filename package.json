@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --require ./scripts/register-typescript.cjs --test tests/planning.test.cjs"
   },
   "dependencies": {
     "lucide-react": "^1.88.0",
