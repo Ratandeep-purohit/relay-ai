@@ -1,8 +1,9 @@
-
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
+  background: #f6f7f8;
+  color: #17212b;
 }
 
 * {
@@ -16,7 +17,23 @@ body {
 
 body {
   margin: 0;
-  background: #0b1120;
-  color: #f1f5f9;
+  background: #f6f7f8;
+  color: #17212b;
   font-family: Arial, Helvetica, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+a,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+::selection {
+  background: #dbe7ec;
+  color: #203d4e;
 }
