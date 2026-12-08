@@ -84,7 +84,15 @@ npm test
 
 The Workflow Builder recognizes common requests to capture or extract information, create tasks, assign owners, request approvals, send notifications, schedule follow-ups, and update records. It uses transparent phrase and action rules, then records identified roles and entities, required inputs, explanations, assumptions, missing information, and clarification questions in the workflow draft. Steps include explicit dependencies and can be edited before saving.
 
-Supported phrases are not a general language model. If the planner cannot map an instruction to a known operation, it creates an unresolved step and asks for clarification. It may identify a role only when the instruction or a local rule provides a reasonable basis. The planner never verifies integrations or executes planned operations. Drafts remain in browser localStorage under the existing v1 key; validation checks local structure only.
+Supported phrases are not a general language model. If the planner cannot map an instruction to a known operation, it creates an unresolved step and asks for clarification. It may identify a role only when the instruction or a local rule provides a reasonable basis. The planner never verifies integrations or executes planned operations. Drafts remain in browser localStorage under the existing v1 key.
+
+## Phase 3: local validation and policy checks
+
+Workflow drafts are checked by a deterministic validation engine in `src/lib/validation/`. It reports structural and dependency issues, missing action-specific inputs, unresolved ownership, unanswered blocking clarifications, configured threshold policy results, and approval requirements. The Workflow Builder revalidates the current draft when it changes and links findings to affected steps.
+
+The default policy does not define company-specific thresholds. Potentially sensitive record changes may receive an explicitly labelled safety recommendation; configured policies can evaluate numeric thresholds and require a preceding approval step in the draft. Role labels are descriptive and are not authenticated identities or verified permissions. Approval findings do not send requests or record approval, and validation does not execute workflows. These checks are local structural and policy checks, not security, compliance, or business-policy enforcement.
+
+Run `npm test` for planner and validation tests.
 
 ## Repository structure
 
