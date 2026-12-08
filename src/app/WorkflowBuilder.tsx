@@ -16,6 +16,7 @@ import { deleteWorkflowStep, resolveExecutionOrder } from "@/lib/dependencies";
 import { localPlanningEngine } from "@/lib/planning";
 import { DEFAULT_VALIDATION_POLICY, validateWorkflowPlan } from "@/lib/validation";
 import WorkflowValidationPanel from "./WorkflowValidationPanel";
+import BusinessPolicyEditor from "./BusinessPolicyEditor";
 
 const actionTypes = Object.keys(ACTION_LABELS) as WorkflowActionType[];
 const lifecycle = ["Understand", "Plan", "Validate", "Approve", "Execute", "Monitor"] as const;
@@ -120,7 +121,10 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
   }, []);
 
   const validation = useMemo(() => plan ? validateWorkflow(plan) : null, [plan]);
-  const policyValidation = useMemo(() => plan ? validateWorkflowPlan(plan, DEFAULT_VALIDATION_POLICY) : null, [plan]);
+  const policyValidation = useMemo(() => plan ? validateWorkflowPlan(plan, {
+    ...DEFAULT_VALIDATION_POLICY,
+    businessRules: [...DEFAULT_VALIDATION_POLICY.businessRules, ...(plan.businessPolicies ?? [])],
+  }) : null, [plan]);
   const confirmedAnswers = Object.fromEntries((plan?.planning?.confirmedInformation ?? []).map((item) => [item.questionId, item.answer]));
   const changedAnswerDrafts = JSON.stringify(answerDrafts) !== JSON.stringify(confirmedAnswers);
   const isDirty = plan ? JSON.stringify(plan) !== savedSnapshot || changedAnswerDrafts : Boolean(name.trim() || instruction.trim() || Object.values(answerDrafts).some(Boolean));
@@ -261,7 +265,7 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
   function duplicateDraft(draft: WorkflowPlan) {
     if (!confirmDiscard("duplicating this workflow")) return;
     const now = new Date().toISOString();
-    const duplicate: WorkflowPlan = { ...draft, id: createId(), name: `${draft.name} copy`, steps: draft.steps.map((step) => ({ ...step, id: createId(), inputs: { ...step.inputs } })), createdAt: now, updatedAt: now };
+    const duplicate: WorkflowPlan = { ...draft, id: createId(), name: `${draft.name} copy`, steps: draft.steps.map((step) => ({ ...step, id: createId(), inputs: { ...step.inputs } })), businessPolicies: draft.businessPolicies?.map((policy) => ({ ...policy })), createdAt: now, updatedAt: now };
     setPlan(duplicate);
     setName(duplicate.name);
     setInstruction(duplicate.instruction);
@@ -356,6 +360,8 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
             {plan.planning.confirmedInformation.length > 0 && <div className="md:col-span-2"><h3 className="text-[9px] font-semibold uppercase tracking-wide text-[#8b979e]">User-confirmed information</h3><ul className="mt-1 flex flex-wrap gap-1.5">{plan.planning.confirmedInformation.map((item) => <li key={item.questionId} className="rounded border border-[#dce7e3] bg-[#f5faf7] px-2 py-1 text-[9px] text-[#49665a]"><strong>{item.questionId.replaceAll("-", " ")}:</strong> {item.answer}</li>)}</ul></div>}
           </div>
         </section>}
+
+        {plan && <BusinessPolicyEditor policies={plan.businessPolicies ?? []} onChange={(businessPolicies) => updatePlan((current) => ({ ...current, businessPolicies }))} />}
 
         {plan && policyValidation && <WorkflowValidationPanel workflow={plan} result={policyValidation} />}
 

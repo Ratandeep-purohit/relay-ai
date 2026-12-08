@@ -38,6 +38,8 @@ export interface ThresholdBusinessRule {
   operator: "greater_than" | "greater_than_or_equal";
   threshold?: number;
   outcome: "require_approval" | "block";
+  /** Absent means enabled for older callers; saved UI policies always store a value. */
+  enabled?: boolean;
 }
 
 export interface ValidationPolicy {

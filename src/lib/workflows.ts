@@ -86,6 +86,19 @@ export interface WorkflowSettings {
   retryLimit: number;
 }
 
+/** Local, workflow-scoped business rule. Optional on older saved drafts. */
+export interface WorkflowBusinessPolicy {
+  id: string;
+  name: string;
+  description: string;
+  actionType: Exclude<WorkflowActionType, "generic_action">;
+  inputKey: string;
+  operator: "greater_than" | "greater_than_or_equal";
+  threshold: number;
+  outcome: "require_approval" | "block";
+  enabled: boolean;
+}
+
 export interface WorkflowPlan {
   id: string;
   name: string;
@@ -98,6 +111,8 @@ export interface WorkflowPlan {
   /** Optional for backward compatibility with v1 browser drafts. */
   objective?: string;
   planning?: WorkflowPlanningMetadata;
+  /** Optional so existing v1 drafts without custom local policies remain loadable. */
+  businessPolicies?: WorkflowBusinessPolicy[];
 }
 
 export interface WorkflowValidation {
@@ -206,6 +221,20 @@ function isWorkflowPlanningMetadata(value: unknown): value is WorkflowPlanningMe
 
 const stepStatuses = new Set<WorkflowStepStatus>(["pending", "configured", "validated", "approved", "executing", "completed", "failed"]);
 
+function isWorkflowBusinessPolicies(value: unknown): value is WorkflowBusinessPolicy[] {
+  if (!Array.isArray(value)) return false;
+  const ids = new Set<string>();
+  return value.every((rule) => {
+    if (!isRecord(rule) || typeof rule.id !== "string" || !rule.id.trim() || ids.has(rule.id) ||
+        typeof rule.name !== "string" || !rule.name.trim() || typeof rule.description !== "string" || !rule.description.trim() ||
+        !isKnownActionType(rule.actionType) || rule.actionType === "generic_action" || typeof rule.inputKey !== "string" || !isValidInputKey(rule.inputKey) ||
+        (rule.operator !== "greater_than" && rule.operator !== "greater_than_or_equal") || typeof rule.threshold !== "number" || !Number.isFinite(rule.threshold) ||
+        (rule.outcome !== "require_approval" && rule.outcome !== "block") || typeof rule.enabled !== "boolean") return false;
+    ids.add(rule.id);
+    return true;
+  });
+}
+
 function isWorkflow(value: unknown): value is WorkflowPlan {
   if (!isRecord(value)) return false;
   return typeof value.id === "string" && typeof value.name === "string" && typeof value.instruction === "string" &&
@@ -226,6 +255,7 @@ function isWorkflow(value: unknown): value is WorkflowPlan {
       (!("userEdited" in step) || typeof step.userEdited === "boolean")) &&
     new Set(value.steps.map((step) => (step as Record<string, unknown>).id)).size === value.steps.length &&
     (!("objective" in value) || typeof value.objective === "string") &&
+    (!("businessPolicies" in value) || isWorkflowBusinessPolicies(value.businessPolicies)) &&
     (!("planning" in value) || isWorkflowPlanningMetadata(value.planning));
 }
 

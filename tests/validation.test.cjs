@@ -3,6 +3,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { validateWorkflowPlan, DEFAULT_VALIDATION_POLICY } = require("../src/lib/validation/engine.ts");
 const { WORKFLOW_STORAGE_KEY } = require("../src/lib/workflows.ts");
+const { deleteBusinessPolicy, saveBusinessPolicy, setBusinessPolicyEnabled, validateBusinessPolicies } = require("../src/lib/validation/policy-config.ts");
+const { loadDrafts, persistDrafts } = require("../src/lib/workflow-storage.ts");
 
 function workflow(steps = [step()]) {
   return {
@@ -89,6 +91,72 @@ function thresholdPolicy(threshold = 10) {
 function financialStep(value = 8) {
   return step({ actionType: "update_record", name: "Update discount", description: "Update the financial discount on the quotation", inputs: { record: "Quotation", requestedChanges: "Apply discount", discountPercent: value } });
 }
+
+function businessPolicy(overrides = {}) {
+  return { id: "discount-cap", name: "Discount limit", description: "Require review for discounts above the local limit.", actionType: "update_record", inputKey: "discountPercent", operator: "greater_than", threshold: 10, outcome: "require_approval", enabled: true, ...overrides };
+}
+
+test("policy configuration helpers create, edit, delete, and toggle rules", () => {
+  const created = saveBusinessPolicy([], businessPolicy());
+  assert.equal(created.errors.length, 0);
+  const edited = saveBusinessPolicy(created.policies, businessPolicy({ name: "Updated discount limit", threshold: 12 }), "discount-cap");
+  assert.equal(edited.policies[0].name, "Updated discount limit");
+  assert.equal(edited.policies[0].threshold, 12);
+  const disabled = setBusinessPolicyEnabled(edited.policies, "discount-cap", false);
+  assert.equal(disabled[0].enabled, false);
+  assert.deepEqual(deleteBusinessPolicy(disabled, "discount-cap"), []);
+});
+
+test("invalid policy fields, thresholds, outcomes, and duplicate IDs are rejected", () => {
+  for (const threshold of [NaN, Infinity, -Infinity]) {
+    assert.ok(validateBusinessPolicies([businessPolicy({ threshold })]).some((error) => error.includes("finite numeric threshold")));
+  }
+  const invalid = businessPolicy({ name: " ", description: "", inputKey: "bad key", actionType: "generic_action", outcome: "notify" });
+  assert.ok(validateBusinessPolicies([invalid]).length >= 5);
+  assert.ok(validateBusinessPolicies([businessPolicy(), businessPolicy()]).some((error) => error.includes("duplicated")));
+  assert.ok(saveBusinessPolicy([businessPolicy()], businessPolicy()).errors.some((error) => error.includes("already in use")));
+});
+
+test("disabled business policies are preserved but ignored by readiness evaluation", () => {
+  const plan = workflow([financialStep(15)]);
+  plan.businessPolicies = [businessPolicy({ enabled: false })];
+  const result = validate(plan, { ...DEFAULT_VALIDATION_POLICY, businessRules: plan.businessPolicies });
+  assert.equal(finding(result, "approval.required_step.missing"), undefined);
+  assert.equal(plan.businessPolicies[0].enabled, false);
+});
+
+test("enabled custom policies affect readiness and multiple rules are all evaluated", () => {
+  const plan = workflow([financialStep(15)]);
+  plan.businessPolicies = [businessPolicy(), businessPolicy({ id: "hard-cap", name: "Hard cap", threshold: 14, outcome: "block" })];
+  const result = validate(plan, { ...DEFAULT_VALIDATION_POLICY, businessRules: plan.businessPolicies });
+  assert.ok(finding(result, "approval.required_step.missing"));
+  assert.ok(finding(result, "business_policy.threshold.exceeded"));
+});
+
+test("custom policies persist through draft save and load and are retained when duplicated", () => {
+  const storage = { value: null, getItem() { return this.value; }, setItem(_key, value) { this.value = value; } };
+  const plan = workflow(); plan.businessPolicies = [businessPolicy()];
+  persistDrafts([plan], storage);
+  const loaded = loadDrafts(storage).drafts[0];
+  assert.deepEqual(loaded.businessPolicies, plan.businessPolicies);
+  const copy = { ...loaded, id: "workflow-copy", name: "Review request copy", businessPolicies: loaded.businessPolicies.map((policy) => ({ ...policy })) };
+  persistDrafts([loaded, copy], storage);
+  const duplicated = loadDrafts(storage).drafts.find((draft) => draft.id === "workflow-copy");
+  assert.deepEqual(duplicated.businessPolicies, plan.businessPolicies);
+});
+
+test("malformed saved policies are preserved and never silently overwritten", () => {
+  const storage = { value: null, getItem() { return this.value; }, setItem(_key, value) { this.value = value; } };
+  const malformed = workflow(); malformed.businessPolicies = [businessPolicy({ threshold: null })];
+  storage.value = JSON.stringify([malformed]);
+  const result = loadDrafts(storage);
+  assert.equal(result.drafts.length, 0);
+  assert.equal(result.preservedEntries.length, 1);
+  assert.match(result.issue, /invalid stored item/);
+  persistDrafts([workflow()], storage);
+  assert.equal(JSON.parse(storage.value).length, 2);
+  assert.equal(JSON.parse(storage.value)[1].businessPolicies[0].threshold, null);
+});
 
 test("configured threshold policies report satisfied and violated cases", () => {
   assert.ok(finding(validate(workflow([financialStep()]), thresholdPolicy()), "business_policy.threshold.satisfied"));

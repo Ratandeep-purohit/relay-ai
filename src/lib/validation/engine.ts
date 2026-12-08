@@ -73,7 +73,8 @@ function isValidBusinessRule(rule: unknown): rule is ThresholdBusinessRule {
     rule.actionType !== "generic_action" && typeof rule.inputKey === "string" && rule.inputKey.trim().length > 0 &&
     (rule.operator === "greater_than" || rule.operator === "greater_than_or_equal") &&
     (rule.threshold === undefined || (typeof rule.threshold === "number" && Number.isFinite(rule.threshold))) &&
-    (rule.outcome === "require_approval" || rule.outcome === "block");
+    (rule.outcome === "require_approval" || rule.outcome === "block") &&
+    (rule.enabled === undefined || typeof rule.enabled === "boolean");
 }
 
 function dependenciesInclude(stepsById: Map<string, WorkflowStep>, stepId: string, requiredId: string): boolean {
@@ -281,6 +282,7 @@ export function validateWorkflowPlan(workflow: WorkflowPlan, policy: ValidationP
       continue;
     }
     businessRuleIds.add(rule.id);
+    if (rule.enabled === false) continue;
     for (const step of steps.filter((candidate) => candidate.actionType === rule.actionType)) {
       if (rule.threshold === undefined) {
         findings.push(makeFinding({

@@ -90,7 +90,9 @@ Supported phrases are not a general language model. If the planner cannot map an
 
 Workflow drafts are checked by a deterministic validation engine in `src/lib/validation/`. It reports structural and dependency issues, missing action-specific inputs, unresolved ownership, unanswered blocking clarifications, configured threshold policy results, and approval requirements. The Workflow Builder revalidates the current draft when it changes and links findings to affected steps.
 
-The default policy does not define company-specific thresholds. Potentially sensitive record changes may receive an explicitly labelled safety recommendation; configured policies can evaluate numeric thresholds and require a preceding approval step in the draft. Role labels are descriptive and are not authenticated identities or verified permissions. Approval findings do not send requests or record approval, and validation does not execute workflows. These checks are local structural and policy checks, not security, compliance, or business-policy enforcement.
+The default policy does not define company-specific thresholds. In the Builder, users can add workflow-scoped numeric threshold rules that compare a supported action's input field and either require a preceding approval step in the draft or block readiness. Rules can be edited, enabled, disabled, and removed. Enabled rules are evaluated immediately; custom rules are saved with the workflow in the existing localStorage v1 format. Older drafts without a policy list remain valid. Malformed policy entries are preserved and reported rather than overwritten.
+
+Potentially sensitive record changes may receive an explicitly labelled safety recommendation. Role labels are descriptive and are not authenticated identities or verified permissions. Approval findings do not send requests or record approval, and validation does not execute workflows. These checks are local structural and policy checks, not security, compliance, or business-policy enforcement.
 
 Run `npm test` for planner and validation tests.
 
