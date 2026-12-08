@@ -12,7 +12,7 @@ import {
   type WorkflowActionType, type WorkflowPlan, type WorkflowStep, type WorkflowValidationIssue,
 } from "@/lib/workflows";
 import { loadDrafts, persistDrafts, WorkflowStorageError } from "@/lib/workflow-storage";
-import { removeWorkflowStep, resolveExecutionOrder } from "@/lib/dependencies";
+import { deleteWorkflowStep, resolveExecutionOrder } from "@/lib/dependencies";
 import { localPlanningEngine } from "@/lib/planning";
 
 const actionTypes = Object.keys(ACTION_LABELS) as WorkflowActionType[];
@@ -177,16 +177,7 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
   }
 
   function deleteStep(stepId: string) {
-    updatePlan((current) => ({
-      ...current,
-      steps: removeWorkflowStep(current.steps, stepId),
-      planning: current.planning ? {
-        ...current.planning,
-        clarifications: current.planning.clarifications.map((item) => ({
-          ...item, relatedStepIds: item.relatedStepIds.filter((relatedId) => relatedId !== stepId),
-        })),
-      } : undefined,
-    }));
+    updatePlan((current) => deleteWorkflowStep(current, stepId));
   }
 
   function moveStep(index: number, offset: -1 | 1) {

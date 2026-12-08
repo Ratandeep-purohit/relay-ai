@@ -1,4 +1,4 @@
-import type { WorkflowStep } from "./workflows";
+import type { WorkflowPlan, WorkflowStep } from "./workflows";
 
 export interface DependencyResult {
   valid: boolean;
@@ -15,6 +15,26 @@ export function removeWorkflowStep(steps: WorkflowStep[], stepId: string): Workf
     order: index + 1,
     dependsOn: (step.dependsOn ?? []).filter((dependencyId) => dependencyId !== stepId),
   }));
+}
+
+export function deleteWorkflowStep(plan: WorkflowPlan, stepId: string): WorkflowPlan {
+  const steps = removeWorkflowStep(plan.steps, stepId);
+  const remainingStepIds = new Set(steps.map((step) => step.id));
+  if (!plan.planning) return { ...plan, steps };
+
+  return {
+    ...plan,
+    steps,
+    planning: {
+      ...plan.planning,
+      clarifications: plan.planning.clarifications
+        .map((item) => ({
+          ...item,
+          relatedStepIds: item.relatedStepIds.filter((id) => id !== stepId && remainingStepIds.has(id)),
+        }))
+        .filter((item) => item.relatedStepIds.length > 0),
+    },
+  };
 }
 
 export function validateDependencyGraph(steps: WorkflowStep[]): DependencyResult {

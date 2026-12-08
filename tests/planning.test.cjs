@@ -3,7 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { localPlanningEngine } = require("../src/lib/planning/local-engine.ts");
 const { extractEntities, extractRoles, identifyActions } = require("../src/lib/planning/extraction.ts");
-const { removeWorkflowStep, resolveExecutionOrder, validateDependencyGraph } = require("../src/lib/dependencies.ts");
+const { deleteWorkflowStep, removeWorkflowStep, resolveExecutionOrder, validateDependencyGraph } = require("../src/lib/dependencies.ts");
 const { isWorkflow, validateWorkflow, WORKFLOW_STORAGE_KEY } = require("../src/lib/workflows.ts");
 const { loadDrafts, persistDrafts } = require("../src/lib/workflow-storage.ts");
 
@@ -256,6 +256,73 @@ test("step removal deletes inbound dependency edges and duplicate dependencies a
   assert.equal(remaining[0].order, 1);
   assert.deepEqual(remaining[0].dependsOn, []);
   assert.equal(validateDependencyGraph(remaining).valid, true);
+});
+
+test("deleting the only step associated with a clarification removes that clarification", () => {
+  const plan = localPlanningEngine.plan({ instruction: "Collect customer details and create a task." });
+  const [first] = plan.steps;
+  plan.planning.clarifications = [{
+    id: "capture-detail", question: "Which details?", reason: "The requested details are unclear.",
+    blocking: true, relatedStepIds: [first.id],
+  }];
+
+  const updated = deleteWorkflowStep(plan, first.id);
+  assert.equal(updated.planning.clarifications.length, 0);
+  assert.equal(updated.steps.some((step) => step.id === first.id), false);
+});
+
+test("deleting one of several associated steps keeps the clarification for remaining steps", () => {
+  const plan = localPlanningEngine.plan({ instruction: "Collect customer details and create a task." });
+  const [first, second] = plan.steps;
+  plan.planning.clarifications = [{
+    id: "responsible-roles", question: "Who owns this work?", reason: "The instruction does not name an owner.",
+    blocking: true, relatedStepIds: [first.id, second.id],
+  }];
+
+  const updated = deleteWorkflowStep(plan, first.id);
+  assert.equal(updated.planning.clarifications.length, 1);
+  assert.deepEqual(updated.planning.clarifications[0].relatedStepIds, [second.id]);
+});
+
+test("deleting a step without its own clarification preserves unrelated clarification answers", () => {
+  const plan = localPlanningEngine.plan({ instruction: "Collect customer details and create a task." });
+  const [first, second] = plan.steps;
+  plan.planning.clarifications = [{
+    id: "task-owner", question: "Who owns the task?", reason: "No task owner was named.",
+    blocking: true, relatedStepIds: [second.id], answer: "Sales team",
+  }];
+  plan.planning.confirmedInformation = [{ questionId: "task-owner", question: "Who owns the task?", answer: "Sales team" }];
+
+  const updated = deleteWorkflowStep(plan, first.id);
+  assert.equal(updated.planning.clarifications.length, 1);
+  assert.equal(updated.planning.clarifications[0].answer, "Sales team");
+  assert.deepEqual(updated.planning.confirmedInformation, plan.planning.confirmedInformation);
+});
+
+test("deleting a step when there are no clarification entries leaves confirmation data intact", () => {
+  const plan = localPlanningEngine.plan({ instruction: "Collect customer details." });
+  const stepId = plan.steps[0].id;
+  plan.planning.clarifications = [];
+  plan.planning.confirmedInformation = [{ questionId: "historical", question: "Confirmed detail", answer: "Keep me" }];
+
+  const updated = deleteWorkflowStep(plan, stepId);
+  assert.deepEqual(updated.planning.clarifications, []);
+  assert.deepEqual(updated.planning.confirmedInformation, plan.planning.confirmedInformation);
+});
+
+test("deletion removes all stale clarification step IDs and retains valid references", () => {
+  const plan = localPlanningEngine.plan({ instruction: "Collect customer details and create a task." });
+  const [first, second] = plan.steps;
+  plan.planning.clarifications = [
+    { id: "mixed", question: "Mixed refs?", reason: "Test.", blocking: false, relatedStepIds: [first.id, second.id, "stale-id"] },
+    { id: "stale-only", question: "Stale?", reason: "Test.", blocking: false, relatedStepIds: ["missing-id"] },
+  ];
+
+  const updated = deleteWorkflowStep(plan, first.id);
+  const existingIds = new Set(updated.steps.map((step) => step.id));
+  assert.deepEqual(updated.planning.clarifications.map((item) => item.id), ["mixed"]);
+  assert.deepEqual(updated.planning.clarifications[0].relatedStepIds, [second.id]);
+  assert.ok(updated.planning.clarifications.every((item) => item.relatedStepIds.every((id) => existingIds.has(id))));
 });
 
 test("explicit roles stay on the action they describe instead of spreading to other steps", () => {
