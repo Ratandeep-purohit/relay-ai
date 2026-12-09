@@ -92,9 +92,15 @@ Workflow drafts are checked by a deterministic validation engine in `src/lib/val
 
 The default policy does not define company-specific thresholds. In the Builder, users can add workflow-scoped numeric threshold rules that compare a supported action's input field and either require a preceding approval step in the draft or block readiness. Rules can be edited, enabled, disabled, and removed. Enabled rules are evaluated immediately; custom rules are saved with the workflow in the existing localStorage v1 format. Older drafts without a policy list remain valid. Malformed policy entries are preserved and reported rather than overwritten.
 
-Potentially sensitive record changes may receive an explicitly labelled safety recommendation. Role labels are descriptive and are not authenticated identities or verified permissions. Approval findings do not send requests or record approval, and validation does not execute workflows. These checks are local structural and policy checks, not security, compliance, or business-policy enforcement.
+Potentially sensitive record changes may receive an explicitly labelled safety recommendation. Role labels are descriptive and are not authenticated identities or verified permissions. Validation does not execute workflows. These checks are local structural and policy checks, not security, compliance, or business-policy enforcement.
 
-Run `npm test` for planner and validation tests.
+## Phase 4: local human review
+
+Users can explicitly request review after blocking validation errors are resolved. Each approval requirement becomes an individual review item; a reviewer enters a display name and records an approval or a rejection with a reason. Requests retain a canonical workflow snapshot and local audit history. Material changes to the workflow or configured policies mark previous requests stale while retaining their recorded decisions. Drafts predating this phase remain compatible, and duplicated drafts start without copied approval history.
+
+Reviewer names are not authenticated identities, approval does not verify organizational permissions, and this browser-stored history is not tamper-proof. No notifications are sent and no workflow actions are executed. When no required approval applies, the Builder labels review as optional.
+
+Run `npm test` for planner, validation, and approval tests.
 
 ## Repository structure
 

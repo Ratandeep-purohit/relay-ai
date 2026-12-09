@@ -7,16 +7,18 @@ import {
   Workflow, X,
 } from "lucide-react";
 import {
-  ACTION_LABELS, createId, EXAMPLE_INSTRUCTIONS,
+  ACTION_LABELS, createId, duplicateWorkflowDraft, EXAMPLE_INSTRUCTIONS,
   isKnownActionType, isValidInputKey, normalizeStepOrder, validateWorkflow,
   type WorkflowActionType, type WorkflowPlan, type WorkflowStep, type WorkflowValidationIssue,
 } from "@/lib/workflows";
 import { loadDrafts, persistDrafts, WorkflowStorageError } from "@/lib/workflow-storage";
 import { deleteWorkflowStep, resolveExecutionOrder } from "@/lib/dependencies";
 import { localPlanningEngine } from "@/lib/planning";
+import { invalidateChangedApprovalRequests, reconcileApprovalRequests } from "@/lib/approvals";
 import { DEFAULT_VALIDATION_POLICY, validateWorkflowPlan } from "@/lib/validation";
 import WorkflowValidationPanel from "./WorkflowValidationPanel";
 import BusinessPolicyEditor from "./BusinessPolicyEditor";
+import WorkflowApprovalPanel from "./WorkflowApprovalPanel";
 
 const actionTypes = Object.keys(ACTION_LABELS) as WorkflowActionType[];
 const lifecycle = ["Understand", "Plan", "Validate", "Approve", "Execute", "Monitor"] as const;
@@ -129,7 +131,11 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
   const changedAnswerDrafts = JSON.stringify(answerDrafts) !== JSON.stringify(confirmedAnswers);
   const isDirty = plan ? JSON.stringify(plan) !== savedSnapshot || changedAnswerDrafts : Boolean(name.trim() || instruction.trim() || Object.values(answerDrafts).some(Boolean));
   function updatePlan(updater: (current: WorkflowPlan) => WorkflowPlan) {
-    setPlan((current) => current ? { ...updater(current), updatedAt: new Date().toISOString() } : current);
+    setPlan((current) => {
+      if (!current) return current;
+      const updatedAt = new Date().toISOString();
+      return invalidateChangedApprovalRequests({ ...updater(current), updatedAt }, updatedAt);
+    });
     setMessage("");
   }
 
@@ -155,11 +161,13 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
       const generated = plan
         ? localPlanningEngine.replan({ name, instruction }, plan, answerDrafts)
         : localPlanningEngine.plan({ name, instruction });
-      setPlan(generated);
-      setName(generated.name);
+      const generatedAt = new Date().toISOString();
+      const generatedWithHistory = plan?.approvalRequests ? { ...generated, approvalRequests: plan.approvalRequests, updatedAt: generatedAt } : { ...generated, updatedAt: generatedAt };
+      setPlan(invalidateChangedApprovalRequests(generatedWithHistory, generatedAt));
+      setName(generatedWithHistory.name);
       if (!plan) setSavedSnapshot(null);
       setPlannerState("ready");
-      setAnswerDrafts(Object.fromEntries((generated.planning?.confirmedInformation ?? []).map((item) => [item.questionId, item.answer])));
+      setAnswerDrafts(Object.fromEntries((generatedWithHistory.planning?.confirmedInformation ?? []).map((item) => [item.questionId, item.answer])));
       setMessage("Plan prepared by the deterministic local rule-based engine. Review inferred details and open questions before saving.");
     }, 250);
   }
@@ -172,9 +180,10 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
       return;
     }
     const regenerated = localPlanningEngine.replan({ name, instruction }, plan, answers);
-    setPlan(regenerated);
-    setName(regenerated.name);
-    setAnswerDrafts(Object.fromEntries((regenerated.planning?.confirmedInformation ?? []).map((item) => [item.questionId, item.answer])));
+    const regeneratedWithHistory = { ...regenerated, approvalRequests: plan.approvalRequests, updatedAt: new Date().toISOString() };
+    setPlan(invalidateChangedApprovalRequests(regeneratedWithHistory, regeneratedWithHistory.updatedAt));
+    setName(regeneratedWithHistory.name);
+    setAnswerDrafts(Object.fromEntries((regeneratedWithHistory.planning?.confirmedInformation ?? []).map((item) => [item.questionId, item.answer])));
     setPlannerState("ready");
     setMessage("Plan updated with your clarification. Matching step edits were preserved.");
   }
@@ -252,10 +261,11 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
 
   function loadDraft(draft: WorkflowPlan) {
     if (!confirmDiscard("loading another workflow")) return;
-    setPlan(draft);
-    setName(draft.name);
-    setInstruction(draft.instruction);
-    setAnswerDrafts(Object.fromEntries((draft.planning?.confirmedInformation ?? []).map((item) => [item.questionId, item.answer])));
+    const recovered = reconcileApprovalRequests(draft);
+    setPlan(recovered);
+    setName(recovered.name);
+    setInstruction(recovered.instruction);
+    setAnswerDrafts(Object.fromEntries((recovered.planning?.confirmedInformation ?? []).map((item) => [item.questionId, item.answer])));
     setSavedSnapshot(JSON.stringify(draft));
     setPlannerState("ready");
     setShowDrafts(false);
@@ -265,7 +275,7 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
   function duplicateDraft(draft: WorkflowPlan) {
     if (!confirmDiscard("duplicating this workflow")) return;
     const now = new Date().toISOString();
-    const duplicate: WorkflowPlan = { ...draft, id: createId(), name: `${draft.name} copy`, steps: draft.steps.map((step) => ({ ...step, id: createId(), inputs: { ...step.inputs } })), businessPolicies: draft.businessPolicies?.map((policy) => ({ ...policy })), createdAt: now, updatedAt: now };
+    const duplicate = duplicateWorkflowDraft(draft, now);
     setPlan(duplicate);
     setName(duplicate.name);
     setInstruction(duplicate.instruction);
@@ -362,6 +372,8 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
         </section>}
 
         {plan && <BusinessPolicyEditor policies={plan.businessPolicies ?? []} onChange={(businessPolicies) => updatePlan((current) => ({ ...current, businessPolicies }))} />}
+
+        {plan && policyValidation && <WorkflowApprovalPanel workflow={plan} validation={policyValidation} onRequestsChange={(approvalRequests) => updatePlan((current) => ({ ...current, approvalRequests }))} />}
 
         {plan && policyValidation && <WorkflowValidationPanel workflow={plan} result={policyValidation} />}
 

@@ -1,4 +1,5 @@
 import { validateDependencyGraph } from "./dependencies";
+import type { ApprovalRequest } from "./approvals/types";
 
 export type WorkflowStatus =
   | "draft"
@@ -113,6 +114,8 @@ export interface WorkflowPlan {
   planning?: WorkflowPlanningMetadata;
   /** Optional so existing v1 drafts without custom local policies remain loadable. */
   businessPolicies?: WorkflowBusinessPolicy[];
+  /** Optional so drafts predating the local approval prototype remain loadable. */
+  approvalRequests?: ApprovalRequest[];
 }
 
 export interface WorkflowValidation {
@@ -152,6 +155,44 @@ export const EXAMPLE_INSTRUCTIONS = [
 
 export function createId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `relay-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+export function duplicateWorkflowDraft(plan: WorkflowPlan, timestamp = new Date().toISOString()): WorkflowPlan {
+  const id = createId();
+  const stepIds = new Map(plan.steps.map((step) => [step.id, createId()]));
+  const steps = plan.steps.map((step) => {
+    const nextId = stepIds.get(step.id) ?? createId();
+    return {
+      ...step,
+      id: nextId,
+      inputs: { ...step.inputs },
+      dependsOn: (step.dependsOn ?? []).flatMap((dependencyId) => stepIds.has(dependencyId) ? [stepIds.get(dependencyId) as string] : []),
+      ...(step.plannerIdentity?.startsWith("manual:") ? { plannerIdentity: `manual:${nextId}` } : {}),
+    };
+  });
+  const planning = plan.planning ? {
+    ...plan.planning,
+    assumptions: [...plan.planning.assumptions],
+    warnings: [...plan.planning.warnings],
+    confirmedInformation: plan.planning.confirmedInformation.map((item) => ({ ...item })),
+    clarifications: plan.planning.clarifications.map((item) => ({
+      ...item,
+      relatedStepIds: item.relatedStepIds.flatMap((stepId) => stepIds.has(stepId) ? [stepIds.get(stepId) as string] : []),
+    })),
+  } : undefined;
+  return {
+    ...plan,
+    id,
+    name: `${plan.name} copy`,
+    status: "draft",
+    steps,
+    settings: { ...plan.settings },
+    ...(planning ? { planning } : {}),
+    businessPolicies: plan.businessPolicies?.map((policy) => ({ ...policy })),
+    approvalRequests: [],
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
 }
 
 export function isKnownActionType(value: unknown): value is WorkflowActionType {
@@ -235,6 +276,76 @@ function isWorkflowBusinessPolicies(value: unknown): value is WorkflowBusinessPo
   });
 }
 
+const approvalRequestStatuses = new Set(["pending", "approved", "rejected", "stale"]);
+const approvalDecisionStatuses = new Set(["pending", "approved", "rejected"]);
+const approvalSources = new Set(["workflow_setting", "configured_policy", "default_safety", "instruction"]);
+const approvalEventTypes = new Set([
+  "request_created", "request_created_after_invalidation", "item_approved", "item_rejected",
+  "request_approved", "request_rejected", "request_invalidated",
+]);
+
+function isStringList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function stableJson(value: unknown): string {
+  const sortValues = (current: unknown): unknown => {
+    if (Array.isArray(current)) return current.map(sortValues);
+    if (isRecord(current)) return Object.fromEntries(Object.keys(current).sort().map((key) => [key, sortValues(current[key])]));
+    return current;
+  };
+  return JSON.stringify(sortValues(value));
+}
+
+function isApprovalSnapshot(value: unknown): boolean {
+  if (!isRecord(value) || typeof value.name !== "string" || typeof value.instruction !== "string" || typeof value.objective !== "string" ||
+      !isRecord(value.settings) || !Array.isArray(value.steps) || !Array.isArray(value.clarifications) || !Array.isArray(value.confirmedInformation) ||
+      !isWorkflowBusinessPolicies(value.businessPolicies)) return false;
+  const settings = value.settings;
+  if (!(settings.priority === "low" || settings.priority === "normal" || settings.priority === "high") ||
+      typeof settings.approvalRequired !== "boolean" || !Number.isInteger(settings.retryLimit)) return false;
+  const validSteps = value.steps.every((step) => isRecord(step) && typeof step.id === "string" && typeof step.order === "number" &&
+    typeof step.name === "string" && typeof step.description === "string" && isKnownActionType(step.actionType) &&
+    typeof step.assignedRole === "string" && isRecord(step.inputs) && typeof step.expectedOutput === "string" && isStringList(step.dependsOn) &&
+    (step.condition === undefined || typeof step.condition === "string"));
+  const validClarifications = value.clarifications.every((item) => isRecord(item) && typeof item.id === "string" &&
+    typeof item.question === "string" && typeof item.answer === "string");
+  const validConfirmed = value.confirmedInformation.every((item) => isRecord(item) && typeof item.questionId === "string" &&
+    typeof item.question === "string" && typeof item.answer === "string");
+  return validSteps && validClarifications && validConfirmed;
+}
+
+function isApprovalRequest(value: unknown): value is ApprovalRequest {
+  if (!isRecord(value) || typeof value.id !== "string" || typeof value.workflowId !== "string" ||
+      typeof value.snapshotFingerprint !== "string" || !approvalRequestStatuses.has(String(value.status)) ||
+      typeof value.createdAt !== "string" || typeof value.updatedAt !== "string" || !isApprovalSnapshot(value.workflowSnapshot) ||
+      !Array.isArray(value.items) || !Array.isArray(value.auditEvents) ||
+      (value.staleReason !== undefined && typeof value.staleReason !== "string")) return false;
+  const validItems = value.items.every((item) => isRecord(item) && typeof item.id === "string" && typeof item.requirementId === "string" &&
+    typeof item.title === "string" && typeof item.reason === "string" && isStringList(item.relatedStepIds) && approvalSources.has(String(item.source)) &&
+    typeof item.required === "boolean" && approvalDecisionStatuses.has(String(item.decisionStatus)) &&
+    (item.reviewerDisplayName === undefined || typeof item.reviewerDisplayName === "string") &&
+    (item.reviewerComment === undefined || typeof item.reviewerComment === "string") &&
+    (item.decidedAt === undefined || typeof item.decidedAt === "string"));
+  const validEvents = value.auditEvents.every((event) => isRecord(event) && typeof event.id === "string" && approvalEventTypes.has(String(event.type)) &&
+    typeof event.timestamp === "string" && typeof event.actorDisplayLabel === "string" &&
+    (event.approvalItemId === undefined || typeof event.approvalItemId === "string") && (event.comment === undefined || typeof event.comment === "string"));
+  const itemIds = new Set(value.items.filter(isRecord).map((item) => item.id));
+  const eventIds = new Set(value.auditEvents.filter(isRecord).map((event) => event.id));
+  return validItems && validEvents && itemIds.size === value.items.length && eventIds.size === value.auditEvents.length &&
+    stableJson(value.workflowSnapshot) === value.snapshotFingerprint;
+}
+
+function isApprovalRequests(value: unknown): value is ApprovalRequest[] {
+  if (!Array.isArray(value)) return false;
+  const ids = new Set<string>();
+  return value.every((request) => {
+    if (!isApprovalRequest(request) || ids.has(request.id)) return false;
+    ids.add(request.id);
+    return true;
+  });
+}
+
 function isWorkflow(value: unknown): value is WorkflowPlan {
   if (!isRecord(value)) return false;
   return typeof value.id === "string" && typeof value.name === "string" && typeof value.instruction === "string" &&
@@ -256,6 +367,7 @@ function isWorkflow(value: unknown): value is WorkflowPlan {
     new Set(value.steps.map((step) => (step as Record<string, unknown>).id)).size === value.steps.length &&
     (!("objective" in value) || typeof value.objective === "string") &&
     (!("businessPolicies" in value) || isWorkflowBusinessPolicies(value.businessPolicies)) &&
+    (!("approvalRequests" in value) || (isApprovalRequests(value.approvalRequests) && value.approvalRequests.every((request) => request.workflowId === value.id))) &&
     (!("planning" in value) || isWorkflowPlanningMetadata(value.planning));
 }
 
