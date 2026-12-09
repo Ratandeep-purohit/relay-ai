@@ -1,7 +1,10 @@
-import type { WorkflowActionType, WorkflowStep } from "../workflows";
+import type { WorkflowActionType } from "../workflows";
+import type { ExecutionSnapshotStep } from "./types";
+
+export type SimulationStep = ExecutionSnapshotStep;
 
 export interface SimulationAdapter {
-  simulate(step: WorkflowStep): { output: string } | { error: { message: string; retryable: boolean } };
+  simulate(step: SimulationStep): { output: string } | { error: { message: string; retryable: boolean } };
 }
 
 /** All built-in adapters are pure local descriptions. None call tools or external systems. */
@@ -12,7 +15,7 @@ const supported: Exclude<WorkflowActionType, "generic_action">[] = [
 
 export const LOCAL_SIMULATION_ADAPTERS: Readonly<Record<string, SimulationAdapter>> = Object.freeze(
   Object.fromEntries(supported.map((actionType) => [actionType, {
-    simulate: (step: WorkflowStep) => ({
+    simulate: (step: SimulationStep) => ({
       output: `Simulated ${actionType.replaceAll("_", " ")} for “${step.name}”. Expected result: ${step.expectedOutput}. No external action was performed.`,
     }),
   } satisfies SimulationAdapter])),

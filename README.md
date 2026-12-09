@@ -110,6 +110,12 @@ Built-in adapters for the supported action types only produce deterministic illu
 
 Execution history is stored as an optional field alongside a workflow in the existing `relay-ai.workflow-drafts.v1` localStorage format. Older drafts load without that field, malformed run history is preserved as a partially invalid item, and duplicated workflows start with no inherited run history. Save or update the workflow draft to persist newly created runs. Browser-local approval and run history are editable by the local user and are not tamper-proof, authenticated, or suitable as a production audit record. This phase does not implement a production executor, backend, authentication/RBAC, or integrations.
 
+### Phase 5.1: immutable run snapshots and recovery
+
+New runs capture a versioned snapshot of the workflow name and identity, instruction, objective, settings, ordered actions, roles, inputs, expected outputs, dependencies and conditions, configured policies, clarification context, and the approval record context used for eligibility. A deterministic fingerprint detects snapshot corruption; it is a local integrity identifier, not a cryptographic signature. Run completion and retry behavior use frozen step data and the captured retry limit, so edits to the current draft do not rewrite a run. Older Phase 5 run records remain loadable without synthesized snapshots.
+
+Retryable local failures can be explicitly retried by a user. Automatic retries use the workflow's captured 0–3 retry limit; manual retries have a separate maximum of three per step and require a confirmation prompt. Each attempt retains its own status, local output or error, timestamp, retry type, and unique idempotency key. A failed prerequisite keeps downstream work blocked; successful manual recovery requeues its skipped dependents for dependency-safe continuation. Non-retryable failures cannot be overridden. These remain local simulations only.
+
 Run `npm test` for planner, validation, approval, and execution-engine tests.
 
 ## Repository structure

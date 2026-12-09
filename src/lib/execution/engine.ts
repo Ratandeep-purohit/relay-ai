@@ -3,8 +3,11 @@ import { createId, validateWorkflow, type WorkflowPlan } from "../workflows";
 import { DEFAULT_VALIDATION_POLICY, validateWorkflowPlan } from "../validation";
 import type { ValidationResult } from "../validation/types";
 import { getWorkflowApprovalFingerprint } from "../approvals/engine";
+import type { ApprovalRequest } from "../approvals/types";
 import { getSimulationAdapter, type SimulationAdapter } from "./adapters";
-import type { DryRunPreview, ExecutionEligibility, ExecutionRun, ExecutionRunEvent, ExecutionRunStatus, StepExecution, StepExecutionAttempt } from "./types";
+import { createExecutionSnapshot, fingerprintExecutionSnapshot } from "./snapshot";
+import { isValidExecutionRun } from "./guards";
+import type { DryRunPreview, ExecutionEligibility, ExecutionRun, ExecutionRunEvent, ExecutionRunStatus, ExecutionSnapshotStep, ManualRetryEligibility, StepExecution, StepExecutionAttempt } from "./types";
 
 function jsonClone<T>(value: T): T | undefined {
   try { return JSON.parse(JSON.stringify(value)) as T; } catch { return undefined; }
@@ -17,11 +20,11 @@ function effectiveValidation(workflow: WorkflowPlan): ValidationResult {
   });
 }
 
-function hasCurrentRequiredApproval(workflow: WorkflowPlan, validation: ValidationResult): boolean {
+function currentRequiredApproval(workflow: WorkflowPlan, validation: ValidationResult): ApprovalRequest | undefined {
   const required = validation.approvalRequirements.filter((item) => item.kind === "required");
-  if (!workflow.settings.approvalRequired && required.length === 0) return true;
+  if (!workflow.settings.approvalRequired && required.length === 0) return undefined;
   const fingerprint = getWorkflowApprovalFingerprint(workflow);
-  return (workflow.approvalRequests ?? []).some((request) => request.workflowId === workflow.id &&
+  return (workflow.approvalRequests ?? []).find((request) => request.workflowId === workflow.id &&
     request.status === "approved" && request.snapshotFingerprint === fingerprint &&
     required.every((requirement) => request.items.some((item) => item.required && item.requirementId === requirement.id && item.decisionStatus === "approved")) &&
     request.items.filter((item) => item.required).every((item) => item.decisionStatus === "approved"));
@@ -40,7 +43,7 @@ export function checkExecutionEligibility(workflow: WorkflowPlan): ExecutionElig
   }
   if (workflow.planning?.clarifications.some((item) => item.blocking && !item.answer?.trim())) reasons.push("Answer all blocking clarification questions before simulation.");
   if (workflow.steps.some((step) => step.actionType === "generic_action")) reasons.push("Replace unresolved general actions with supported action types before simulation.");
-  if (!hasCurrentRequiredApproval(workflow, validation)) reasons.push("A current approval for this exact workflow version is required before simulation.");
+  if ((workflow.settings.approvalRequired || validation.approvalRequirements.some((item) => item.kind === "required")) && !currentRequiredApproval(workflow, validation)) reasons.push("A current approval for this exact workflow version is required before simulation.");
   for (const step of workflow.steps) if (!jsonClone(step.inputs)) reasons.push(`Inputs for “${step.name}” cannot be safely snapshotted.`);
   return { eligible: reasons.length === 0, reasons: [...new Set(reasons)], order: order.valid ? order.steps.map((step) => step.id) : [] };
 }
@@ -71,18 +74,31 @@ export function createExecutionRun(
   if (!options.confirmed) return { error: "Confirm the dry-run preview before starting local simulation." };
   const eligibility = checkExecutionEligibility(workflow);
   if (!eligibility.eligible) return { error: eligibility.reasons.join(" ") };
+  const runId = options.id ?? createId();
+  if ((workflow.executionRuns ?? []).some((run) => run.id === runId)) return { error: "Execution run IDs must be unique within this workflow." };
   const timestamp = options.timestamp ?? new Date().toISOString();
+  const validation = effectiveValidation(workflow);
   const stepById = new Map(workflow.steps.map((step) => [step.id, step]));
   const steps: StepExecution[] = eligibility.order.flatMap((stepId) => {
     const source = stepById.get(stepId);
     const inputs = source ? jsonClone(source.inputs) : undefined;
     return source && inputs ? [{
-      stepId, stepName: source.name, actionType: source.actionType, dependsOn: [...(source.dependsOn ?? [])], status: "queued",
-      attemptCount: 0, inputSnapshot: inputs, expectedOutput: source.expectedOutput, attempts: [], queuedAt: timestamp,
+      stepId, order: source.order, stepName: source.name, description: source.description, actionType: source.actionType,
+      assignedRole: source.assignedRole, condition: source.condition, dependsOn: [...(source.dependsOn ?? [])], status: "queued", attemptCount: 0,
+      automaticRetryCount: 0, manualRetryCount: 0, inputSnapshot: inputs, expectedOutput: source.expectedOutput,
+      attempts: [], queuedAt: timestamp,
     }] : [];
   });
+  const snapshotSteps: ExecutionSnapshotStep[] = steps.map((step, index) => ({
+    id: step.stepId, order: index + 1, name: step.stepName, description: step.description ?? "", actionType: step.actionType,
+    assignedRole: step.assignedRole ?? "", inputs: step.inputSnapshot, expectedOutput: step.expectedOutput,
+    dependsOn: [...step.dependsOn], ...(step.condition !== undefined ? { condition: step.condition } : {}),
+  }));
+  const approval = currentRequiredApproval(workflow, validation);
+  const executionSnapshot = createExecutionSnapshot(workflow, snapshotSteps, validation, approval);
   const run: ExecutionRun = {
-    id: options.id ?? createId(), workflowId: workflow.id, workflowName: workflow.name, status: "queued", dryRun: true,
+    id: runId, workflowId: workflow.id, workflowName: workflow.name, status: "queued", dryRun: true,
+    snapshotVersion: 1, snapshotFingerprint: fingerprintExecutionSnapshot(executionSnapshot), executionSnapshot,
     simulationLabel: "Local simulation — no external actions", createdAt: timestamp, updatedAt: timestamp,
     blockedReasons: [], steps, events: [event("run_queued", timestamp, "Dry-run confirmed. All steps are queued for local simulation.")],
   };
@@ -103,13 +119,13 @@ function finalize(run: ExecutionRun, timestamp: string): ExecutionRun {
 }
 
 export function startExecutionRun(run: ExecutionRun, timestamp = new Date().toISOString()): ExecutionRun {
-  if (run.status !== "queued") return run;
+  if (!isValidExecutionRun(run) || run.status !== "queued") return run;
   return { ...run, status: "running", startedAt: timestamp, updatedAt: timestamp, events: [...run.events, event("run_started", timestamp, "Local simulation started.")] };
 }
 
 /** Starts exactly one topologically-ready step; callers complete it separately. */
 export function startNextStep(run: ExecutionRun, timestamp = new Date().toISOString()): ExecutionRun {
-  if (run.status !== "running") return run;
+  if (!isValidExecutionRun(run) || run.status !== "running" || run.steps.some((step) => step.status === "running")) return run;
   const byId = new Map(run.steps.map((step) => [step.stepId, step]));
   const skippedId = run.steps.find((step) => step.status === "queued" && step.dependsOn.some((id) => {
     const dependency = byId.get(id);
@@ -124,7 +140,7 @@ export function startNextStep(run: ExecutionRun, timestamp = new Date().toISOStr
   if (!candidate) return finalize(run, timestamp);
   const attemptNumber = candidate.attempts.length + 1;
   const attempt: StepExecutionAttempt = {
-    id: createId(), idempotencyKey: `${run.id}:${candidate.stepId}:attempt-${attemptNumber}`, attemptNumber, status: "running", startedAt: timestamp,
+    id: createId(), idempotencyKey: `${run.id}:${candidate.stepId}:attempt-${attemptNumber}`, attemptNumber, status: "running", retryType: "initial", startedAt: timestamp,
   };
   return {
     ...run, updatedAt: timestamp,
@@ -135,15 +151,18 @@ export function startNextStep(run: ExecutionRun, timestamp = new Date().toISOStr
 
 export function completeRunningStep(
   run: ExecutionRun,
-  workflow: WorkflowPlan,
   options: { timestamp?: string; adapters?: Readonly<Record<string, SimulationAdapter>> } = {},
 ): ExecutionRun {
-  if (run.status !== "running") return run;
+  if (!isValidExecutionRun(run) || run.status !== "running") return run;
   const timestamp = options.timestamp ?? new Date().toISOString();
   const active = run.steps.find((step) => step.status === "running");
   if (!active) return run;
-  const original = workflow.steps.find((step) => step.id === active.stepId);
-  const source = original ? { ...original, name: active.stepName, actionType: active.actionType, inputs: active.inputSnapshot, expectedOutput: active.expectedOutput } : undefined;
+  const source = {
+    id: active.stepId, order: active.order ?? run.steps.findIndex((step) => step.stepId === active.stepId) + 1,
+    name: active.stepName, description: active.description ?? "", actionType: active.actionType,
+    assignedRole: active.assignedRole ?? "", inputs: active.inputSnapshot, expectedOutput: active.expectedOutput,
+    dependsOn: [...active.dependsOn], ...(active.condition !== undefined ? { condition: active.condition } : {}),
+  };
   const adapter = source ? getSimulationAdapter(source.actionType, options.adapters) : undefined;
   let result: ReturnType<SimulationAdapter["simulate"]>;
   try {
@@ -161,15 +180,17 @@ export function completeRunningStep(
     ...item, status: succeeded ? "succeeded" as const : "failed" as const, completedAt: timestamp,
     ...(succeeded ? { simulatedOutput } : { error: simulationError }),
   } : item) : active.attempts;
-  if (simulationError?.retryable && updatedAttempts.length < workflow.settings.retryLimit + 1) {
+  const retryLimit = run.executionSnapshot?.settings.retryLimit ?? 0;
+  const automaticRetryCount = active.automaticRetryCount ?? active.attempts.filter((item) => item.retryType === "automatic").length;
+  if (simulationError?.retryable && automaticRetryCount < retryLimit) {
     const attemptNumber = updatedAttempts.length + 1;
     const retry: StepExecutionAttempt = {
       id: createId(), idempotencyKey: `${run.id}:${active.stepId}:attempt-${attemptNumber}`,
-      attemptNumber, status: "running", startedAt: timestamp,
+      attemptNumber, status: "running", retryType: "automatic", startedAt: timestamp,
     };
     return {
       ...run, updatedAt: timestamp,
-      steps: run.steps.map((step) => step.stepId === active.stepId ? { ...step, status: "running", attemptCount: step.attemptCount + 1, attempts: [...updatedAttempts, retry] } : step),
+      steps: run.steps.map((step) => step.stepId === active.stepId ? { ...step, status: "running", attemptCount: step.attemptCount + 1, automaticRetryCount: automaticRetryCount + 1, attempts: [...updatedAttempts, retry] } : step),
       events: [...run.events, event("step_retried", timestamp, `Retrying a retryable local simulation error (attempt ${attemptNumber}).`, active.stepId)],
     };
   }
@@ -185,8 +206,69 @@ export function completeRunningStep(
   return finalize(next, timestamp);
 }
 
+const MAX_MANUAL_RETRIES_PER_STEP = 3;
+
+export function getManualRetryEligibility(run: ExecutionRun, stepId: string): ManualRetryEligibility {
+  if (!isValidExecutionRun(run)) return { eligible: false, reason: "The saved run failed its local integrity check and cannot be resumed safely.", remaining: 0 };
+  const step = run.steps.find((item) => item.stepId === stepId);
+  const manualRetryCount = step?.manualRetryCount ?? step?.attempts.filter((attempt) => attempt.retryType === "manual").length ?? 0;
+  const remaining = Math.max(0, MAX_MANUAL_RETRIES_PER_STEP - manualRetryCount);
+  if (!step) return { eligible: false, reason: "This step is not part of the run.", remaining };
+  if (!["running", "failed", "partially_completed"].includes(run.status)) return { eligible: false, reason: "Only an active or recoverable failed run can be resumed.", remaining };
+  if (run.steps.some((item) => item.status === "running")) return { eligible: false, reason: "Wait for the current local attempt to finish before retrying another step.", remaining };
+  if (step.status !== "failed") return { eligible: false, reason: "Only a failed step can be retried.", remaining };
+  if (step.error?.retryable !== true) return { eligible: false, reason: "The recorded error is not marked retryable by the local simulation adapter.", remaining };
+  if (remaining === 0) return { eligible: false, reason: "This step has reached the maximum of three manual retries.", remaining };
+  return { eligible: true, reason: "Eligible for an explicitly confirmed local simulation retry.", remaining };
+}
+
+export function retryFailedStep(
+  run: ExecutionRun,
+  stepId: string,
+  options: { confirmed: boolean; timestamp?: string },
+): { run?: ExecutionRun; error?: string } {
+  if (!isValidExecutionRun(run)) return { error: "The saved run failed its local integrity check and cannot be resumed safely." };
+  if (!options.confirmed) return { error: "Confirm the manual local retry before continuing." };
+  const eligibility = getManualRetryEligibility(run, stepId);
+  if (!eligibility.eligible) return { error: eligibility.reason };
+  const timestamp = options.timestamp ?? new Date().toISOString();
+  const failedStep = run.steps.find((step) => step.stepId === stepId);
+  if (!failedStep) return { error: "This step is not part of the run." };
+
+  const descendants = new Set<string>([stepId]);
+  let foundDescendant = true;
+  while (foundDescendant) {
+    foundDescendant = false;
+    for (const step of run.steps) {
+      if (!descendants.has(step.stepId) && step.dependsOn.some((dependencyId) => descendants.has(dependencyId))) {
+        descendants.add(step.stepId);
+        foundDescendant = true;
+      }
+    }
+  }
+  const attemptNumber = failedStep.attemptCount + 1;
+  const attempt: StepExecutionAttempt = {
+    id: createId(), idempotencyKey: `${run.id}:${stepId}:attempt-${attemptNumber}:${createId()}`,
+    attemptNumber, status: "running", retryType: "manual", startedAt: timestamp,
+  };
+  const steps = run.steps.map((step) => {
+    if (step.stepId === stepId) return {
+      ...step, status: "running" as const, error: undefined, completedAt: undefined, attemptCount: step.attemptCount + 1,
+      manualRetryCount: (step.manualRetryCount ?? 0) + 1, attempts: [...step.attempts, attempt],
+    };
+    if (descendants.has(step.stepId) && step.status === "skipped") return { ...step, status: "queued" as const, error: undefined, completedAt: undefined };
+    return step;
+  });
+  return {
+    run: {
+      ...run, status: "running", completedAt: undefined, updatedAt: timestamp, steps,
+      events: [...run.events, event("step_manual_retry", timestamp, `User confirmed manual local retry for “${failedStep.stepName}”.`, stepId)],
+    },
+  };
+}
+
 export function cancelExecutionRun(run: ExecutionRun, timestamp = new Date().toISOString()): ExecutionRun {
-  if (run.status !== "running" && run.status !== "queued") return run;
+  if (!isValidExecutionRun(run) || run.status !== "running" && run.status !== "queued") return run;
   const steps = run.steps.map((step) => {
     if (step.status !== "queued" && step.status !== "running") return step;
     const attempts = step.status === "running" ? step.attempts.map((attempt) => attempt.status === "running" ? { ...attempt, status: "cancelled" as const, completedAt: timestamp, error: { message: "Local simulation was cancelled before this attempt completed.", retryable: false } } : attempt) : step.attempts;

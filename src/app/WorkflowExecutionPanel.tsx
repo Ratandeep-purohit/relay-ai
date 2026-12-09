@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { AlertCircle, Ban, Check, CircleHelp, Play } from "lucide-react";
+import { AlertCircle, Ban, Check, CircleHelp, Play, RotateCcw } from "lucide-react";
 import {
   cancelExecutionRun, checkExecutionEligibility, completeRunningStep, createDryRunPreview,
-  createExecutionRun, startExecutionRun, startNextStep,
+  createExecutionRun, getManualRetryEligibility, retryFailedStep, startExecutionRun, startNextStep,
   type ExecutionRun,
 } from "@/lib/execution";
 import type { WorkflowPlan } from "@/lib/workflows";
@@ -32,7 +32,7 @@ export default function WorkflowExecutionPanel({ workflow, onChange }: {
   useEffect(() => {
     if (!selectedRun || !selectedRun.steps.some((step) => step.status === "running")) return;
     const timer = window.setTimeout(() => {
-      changeRun(selectedRun.id, (run) => completeRunningStep(run, workflow));
+      changeRun(selectedRun.id, (run) => completeRunningStep(run));
     }, 650);
     return () => window.clearTimeout(timer);
   // The pending running step is the only trigger; a changed workflow cannot alter its frozen run inputs.
@@ -53,6 +53,16 @@ export default function WorkflowExecutionPanel({ workflow, onChange }: {
       const started = run.status === "queued" ? startExecutionRun(run) : run;
       return startNextStep(started);
     });
+  }
+
+  function retryStep(stepId: string) {
+    if (!selectedRun) return;
+    const retry = getManualRetryEligibility(selectedRun, stepId);
+    if (!retry.eligible) return;
+    const step = selectedRun.steps.find((item) => item.stepId === stepId);
+    if (!window.confirm(`Retry “${step?.stepName ?? "this step"}” as a local simulation? No external action will be performed. This uses one of the three manual retries.`)) return;
+    const result = retryFailedStep(selectedRun, stepId, { confirmed: true });
+    if (result.run) changeRun(selectedRun.id, () => result.run as ExecutionRun);
   }
 
   return <section className="overflow-hidden rounded-md border border-[#dfe5e8] bg-white">
@@ -76,11 +86,17 @@ export default function WorkflowExecutionPanel({ workflow, onChange }: {
           <div className="flex flex-wrap items-center gap-2"><span className="text-[10px] font-semibold text-[#465760]">{statusLabel[selectedRun.status]}</span><span className="text-[9px] text-[#87939b]">{selectedRun.simulationLabel}</span>
             {selectedRun.status === "queued" || selectedRun.status === "running" ? <><button type="button" onClick={runNextStep} disabled={selectedRun.steps.some((step) => step.status === "running")} className="ml-auto inline-flex h-7 items-center gap-1 rounded border border-[#dfe5e8] px-2 text-[9px] font-semibold text-[#53646e] disabled:opacity-40"><Play size={11} /> Run next step</button><button type="button" onClick={() => changeRun(selectedRun.id, cancelExecutionRun)} className="inline-flex h-7 items-center gap-1 rounded border border-[#e8d8d5] px-2 text-[9px] font-semibold text-[#9b655e]"><Ban size={11} /> Cancel</button></> : null}
           </div>
+          <div className="rounded border border-[#e8ecee] bg-[#fbfcfc] p-2.5"><p className="text-[10px] font-semibold text-[#465760]">Original workflow: {selectedRun.workflowName}</p><p className="mt-0.5 text-[9px] text-[#87939b]">Workflow ID {selectedRun.workflowId} · Run created {new Date(selectedRun.createdAt).toLocaleString()}</p>{selectedRun.snapshotVersion === 1 && selectedRun.executionSnapshot ? <><p className="mt-1 text-[9px] text-[#75858e]">Snapshot v{selectedRun.snapshotVersion} · Workflow fingerprint <span title={selectedRun.snapshotFingerprint}>{selectedRun.snapshotFingerprint?.slice(0, 24)}…</span></p><p className="mt-0.5 text-[9px] text-[#75858e]">Frozen retry limit: {selectedRun.executionSnapshot.settings.retryLimit} automatic retries · Approval required: {selectedRun.executionSnapshot.approvalContext.required ? "Yes" : "No"}</p><details className="mt-1"><summary className="cursor-pointer text-[9px] text-[#718089]">Frozen policy and planning context</summary><div className="mt-1 space-y-1 text-[9px] leading-4 text-[#75858e]"><p>Configured policies: {selectedRun.executionSnapshot.businessPolicies.length}</p><p>Assumptions: {selectedRun.executionSnapshot.planningContext.assumptions.join(" · ") || "None recorded"}</p><p>Warnings: {selectedRun.executionSnapshot.planningContext.warnings.join(" · ") || "None recorded"}</p><p>Clarifications: {selectedRun.executionSnapshot.planningContext.clarifications.length}</p></div></details></> : <p className="mt-1 text-[9px] text-[#8c7a59]">Legacy run · historical snapshot was not recorded. No snapshot has been fabricated.</p>}</div>
           <ol className="space-y-1.5">{selectedRun.steps.map((step, index) => {
+            const retry = getManualRetryEligibility(selectedRun, step.stepId);
+            const manualRetries = step.manualRetryCount ?? step.attempts.filter((attempt) => attempt.retryType === "manual").length;
+            const automaticRetries = step.automaticRetryCount ?? step.attempts.filter((attempt) => attempt.retryType === "automatic").length;
             return <li key={`${selectedRun.id}-${step.stepId}`} className="rounded border border-[#e8ecee] p-2"><div className="flex flex-wrap items-center gap-2"><span className="text-[9px] font-semibold text-[#8c989f]">{index + 1}</span><span className="min-w-0 flex-1 text-[10px] font-medium text-[#465760]">{step.stepName}</span><span className={`rounded px-1.5 py-0.5 text-[8px] font-medium ${step.status === "succeeded" ? "bg-[#edf6f0] text-[#568066]" : step.status === "failed" ? "bg-[#fcf2f0] text-[#9a625a]" : "bg-[#f2f4f5] text-[#77868e]"}`}>{step.status}</span></div>
-              <p className="mt-1 text-[9px] leading-4 text-[#75858e]">Attempts: {step.attemptCount}{step.dependsOn.length ? ` · Depends on ${step.dependsOn.join(", ")}` : " · No dependencies"}</p>
+              <p className="mt-1 text-[9px] leading-4 text-[#75858e]">Attempts: {step.attemptCount} · Automatic retries: {automaticRetries} · Manual retries: {manualRetries}/3 ({Math.max(0, 3 - manualRetries)} remaining){step.dependsOn.length ? ` · Depends on ${step.dependsOn.join(", ")}` : " · No dependencies"}</p>
+              {step.status === "failed" && <div className="mt-1 flex flex-wrap items-center gap-2"><p className={`flex-1 text-[9px] leading-4 ${retry.eligible ? "text-[#568066]" : "text-[#9a625a]"}`}>Manual retry {retry.eligible ? "eligible" : "unavailable"}: {retry.reason}</p><button type="button" onClick={() => retryStep(step.stepId)} disabled={!retry.eligible} className="inline-flex h-7 items-center gap-1 rounded border border-[#dfe5e8] px-2 text-[9px] font-semibold text-[#53646e] disabled:cursor-not-allowed disabled:opacity-40"><RotateCcw size={10} /> Retry locally</button></div>}
               <details className="mt-1"><summary className="cursor-pointer text-[9px] text-[#718089]">Frozen input snapshot</summary><pre className="mt-1 overflow-x-auto rounded bg-[#fafbfb] p-2 text-[8px] leading-3.5 text-[#75858e]">{JSON.stringify(step.inputSnapshot, null, 2)}</pre></details>
               {step.simulatedOutput && <p className="mt-1 text-[9px] leading-4 text-[#49665a]">{step.simulatedOutput}</p>}{step.error && <p className="mt-1 text-[9px] leading-4 text-[#9a625a]">{step.error.message}</p>}
+              <details className="mt-1"><summary className="cursor-pointer text-[9px] text-[#718089]">Attempt history ({step.attempts.length})</summary><ol className="mt-1 space-y-1.5">{step.attempts.map((attempt) => <li key={attempt.id} className="rounded bg-[#fafbfb] p-2 text-[8px] leading-3.5 text-[#75858e]"><p className="font-medium text-[#596a73]">Attempt {attempt.attemptNumber} · {attempt.retryType ?? "legacy type not recorded"} · {attempt.status} · {new Date(attempt.startedAt).toLocaleString()}</p><p className="break-all">Idempotency key: {attempt.idempotencyKey}</p>{attempt.simulatedOutput && <p className="mt-0.5 text-[#49665a]">{attempt.simulatedOutput}</p>}{attempt.error && <p className="mt-0.5 text-[#9a625a]">{attempt.error.message} · {attempt.error.retryable ? "retryable" : "not retryable"}</p>}</li>)}</ol></details>
             </li>;
           })}</ol>
           <details><summary className="cursor-pointer text-[9px] font-medium text-[#718089]">Run event history ({selectedRun.events.length})</summary><ol className="mt-1 space-y-1 text-[9px] text-[#87939b]">{selectedRun.events.map((event) => <li key={event.id}>{new Date(event.timestamp).toLocaleTimeString()} · {event.message}</li>)}</ol></details>
