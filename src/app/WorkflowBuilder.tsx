@@ -19,6 +19,7 @@ import { DEFAULT_VALIDATION_POLICY, validateWorkflowPlan } from "@/lib/validatio
 import WorkflowValidationPanel from "./WorkflowValidationPanel";
 import BusinessPolicyEditor from "./BusinessPolicyEditor";
 import WorkflowApprovalPanel from "./WorkflowApprovalPanel";
+import WorkflowExecutionPanel from "./WorkflowExecutionPanel";
 
 const actionTypes = Object.keys(ACTION_LABELS) as WorkflowActionType[];
 const lifecycle = ["Understand", "Plan", "Validate", "Approve", "Execute", "Monitor"] as const;
@@ -162,7 +163,7 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
         ? localPlanningEngine.replan({ name, instruction }, plan, answerDrafts)
         : localPlanningEngine.plan({ name, instruction });
       const generatedAt = new Date().toISOString();
-      const generatedWithHistory = plan?.approvalRequests ? { ...generated, approvalRequests: plan.approvalRequests, updatedAt: generatedAt } : { ...generated, updatedAt: generatedAt };
+      const generatedWithHistory = plan ? { ...generated, approvalRequests: plan.approvalRequests, executionRuns: plan.executionRuns, updatedAt: generatedAt } : { ...generated, updatedAt: generatedAt };
       setPlan(invalidateChangedApprovalRequests(generatedWithHistory, generatedAt));
       setName(generatedWithHistory.name);
       if (!plan) setSavedSnapshot(null);
@@ -180,7 +181,7 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
       return;
     }
     const regenerated = localPlanningEngine.replan({ name, instruction }, plan, answers);
-    const regeneratedWithHistory = { ...regenerated, approvalRequests: plan.approvalRequests, updatedAt: new Date().toISOString() };
+    const regeneratedWithHistory = { ...regenerated, approvalRequests: plan.approvalRequests, executionRuns: plan.executionRuns, updatedAt: new Date().toISOString() };
     setPlan(invalidateChangedApprovalRequests(regeneratedWithHistory, regeneratedWithHistory.updatedAt));
     setName(regeneratedWithHistory.name);
     setAnswerDrafts(Object.fromEntries((regeneratedWithHistory.planning?.confirmedInformation ?? []).map((item) => [item.questionId, item.answer])));
@@ -374,6 +375,7 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
         {plan && <BusinessPolicyEditor policies={plan.businessPolicies ?? []} onChange={(businessPolicies) => updatePlan((current) => ({ ...current, businessPolicies }))} />}
 
         {plan && policyValidation && <WorkflowApprovalPanel workflow={plan} validation={policyValidation} onRequestsChange={(approvalRequests) => updatePlan((current) => ({ ...current, approvalRequests }))} />}
+        {plan && <WorkflowExecutionPanel workflow={plan} onChange={(executionRuns) => updatePlan((current) => ({ ...current, executionRuns }))} />}
 
         {plan && policyValidation && <WorkflowValidationPanel workflow={plan} result={policyValidation} />}
 

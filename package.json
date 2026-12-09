@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --require ./scripts/register-typescript.cjs tests/planning.test.cjs && node --require ./scripts/register-typescript.cjs tests/validation.test.cjs && node --require ./scripts/register-typescript.cjs tests/approvals.test.cjs"
+    "test": "node --require ./scripts/register-typescript.cjs tests/planning.test.cjs && node --require ./scripts/register-typescript.cjs tests/validation.test.cjs && node --require ./scripts/register-typescript.cjs tests/approvals.test.cjs && node --require ./scripts/register-typescript.cjs tests/execution.test.cjs"
   },
   "dependencies": {
     "lucide-react": "^1.88.0",

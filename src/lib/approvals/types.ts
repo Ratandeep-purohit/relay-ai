@@ -19,14 +19,18 @@ export interface ApprovalSnapshotStep extends Pick<WorkflowStep,
 }
 
 export interface ApprovalWorkflowSnapshot {
+  /** Absent on Phase 4 snapshots; newer snapshots cover planning context as well. */
+  snapshotVersion?: 2;
   name: string;
   instruction: string;
   objective: string;
   settings: WorkflowSettings;
   steps: ApprovalSnapshotStep[];
   businessPolicies: WorkflowBusinessPolicy[];
-  clarifications: Array<{ id: string; question: string; answer: string; blocking: boolean }>;
+  clarifications: Array<{ id: string; question: string; answer: string; reason?: string; blocking: boolean; relatedStepIds?: string[] }>;
   confirmedInformation: Array<{ questionId: string; question: string; answer: string }>;
+  assumptions?: string[];
+  warnings?: string[];
 }
 
 export interface ApprovalItem {

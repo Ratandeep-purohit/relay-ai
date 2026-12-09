@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createApprovalRequest, createWorkflowApprovalSnapshot, decideApprovalItem, getWorkflowApprovalFingerprint, invalidateChangedApprovalRequests, reconcileApprovalRequests } = require("../src/lib/approvals/engine.ts");
-const { duplicateWorkflowDraft } = require("../src/lib/workflows.ts");
+const { duplicateWorkflowDraft, isWorkflow } = require("../src/lib/workflows.ts");
 const { loadDrafts, persistDrafts } = require("../src/lib/workflow-storage.ts");
 const { validateWorkflowPlan, DEFAULT_VALIDATION_POLICY } = require("../src/lib/validation/engine.ts");
 
@@ -10,8 +10,8 @@ function step(overrides = {}) {
   return { id: "approval-step", order: 1, name: "Review request", description: "Review customer request", actionType: "request_approval", assignedRole: "Manager", inputs: { decisionItem: "Customer request" }, expectedOutput: "Review decision recorded locally", status: "pending", dependsOn: [], ...overrides };
 }
 
-function workflow(steps = [step()]) {
-  return { id: "workflow-1", name: "Customer request review", instruction: "Review the customer request", objective: "Decide whether the request can proceed", status: "draft", steps, settings: { priority: "normal", approvalRequired: false, retryLimit: 1 }, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+function workflow(steps = [step()], overrides = {}) {
+  return { id: "workflow-1", name: "Customer request review", instruction: "Review the customer request", objective: "Decide whether the request can proceed", status: "draft", steps, settings: { priority: "normal", approvalRequired: false, retryLimit: 1 }, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", ...overrides };
 }
 
 function validation(plan) {
@@ -207,4 +207,45 @@ test("duplicated drafts get independent approval metadata and no inherited appro
   assert.notEqual(duplicate.id, plan.id);
   assert.deepEqual(duplicate.approvalRequests, []);
   assert.equal(duplicate.steps[0].id === plan.steps[0].id, false);
+});
+
+test("approval snapshot covers clarification context, related steps, assumptions, and warnings", () => {
+  const plan = workflow([step("one", 1)], {
+    planning: {
+      engine: "local_rules_v1", objective: "Review request", confidence: "medium", confidenceExplanation: "Rule match.",
+      assumptions: ["A local draft assumption"], warnings: ["A local planner warning"],
+      clarifications: [{ id: "q1", question: "Who owns this?", reason: "The instruction did not identify an owner.", blocking: true, relatedStepIds: ["one"] }],
+      confirmedInformation: [],
+    },
+  });
+  const original = getWorkflowApprovalFingerprint(plan);
+  assert.notEqual(getWorkflowApprovalFingerprint({ ...plan, planning: { ...plan.planning, assumptions: ["Changed assumption"] } }), original);
+  assert.notEqual(getWorkflowApprovalFingerprint({ ...plan, planning: { ...plan.planning, warnings: ["Changed warning"] } }), original);
+  assert.notEqual(getWorkflowApprovalFingerprint({ ...plan, planning: { ...plan.planning, clarifications: [{ ...plan.planning.clarifications[0], reason: "Changed reason" }] } }), original);
+  assert.notEqual(getWorkflowApprovalFingerprint({ ...plan, planning: { ...plan.planning, clarifications: [{ ...plan.planning.clarifications[0], relatedStepIds: [] }] } }), original);
+});
+
+test("legacy Phase 4 snapshots remain loadable and are marked stale against the richer snapshot", () => {
+  const plan = workflow();
+  const current = createWorkflowApprovalSnapshot(plan);
+  const legacySnapshot = Object.fromEntries(Object.entries(current)
+    .filter(([key]) => !["snapshotVersion", "assumptions", "warnings"].includes(key)));
+  legacySnapshot.clarifications = legacySnapshot.clarifications.map(({ id, question, answer, blocking }) => ({ id, question, answer, blocking }));
+  const stable = (value) => JSON.stringify((function sort(item) {
+    if (Array.isArray(item)) return item.map(sort);
+    if (item && typeof item === "object") return Object.fromEntries(Object.keys(item).sort().map((key) => [key, sort(item[key])]));
+    return item;
+  })(value));
+  const legacyRequest = {
+    id: "legacy-request", workflowId: plan.id, snapshotFingerprint: stable(legacySnapshot), workflowSnapshot: legacySnapshot,
+    status: "approved", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+    items: [{ id: "legacy-item", requirementId: "legacy", title: "Review", reason: "Legacy review", relatedStepIds: [], source: "default_safety", required: false, decisionStatus: "approved" }],
+    auditEvents: [{ id: "legacy-event", type: "request_created", timestamp: "2026-01-01T00:00:00.000Z", actorDisplayLabel: "Workflow owner" }],
+  };
+  const legacyPlan = { ...plan, approvalRequests: [legacyRequest] };
+  assert.equal(isWorkflow(legacyPlan), true);
+  const recovered = reconcileApprovalRequests(legacyPlan, "2026-02-01T00:00:00.000Z");
+  assert.equal(recovered.approvalRequests[0].status, "stale");
+  assert.match(recovered.approvalRequests[0].staleReason, /changed/);
+  assert.equal(recovered.approvalRequests[0].items[0].decisionStatus, "approved");
 });

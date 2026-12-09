@@ -1,5 +1,6 @@
 import { validateDependencyGraph } from "./dependencies";
 import type { ApprovalRequest } from "./approvals/types";
+import { isValidExecutionRun } from "./execution/guards";
 
 export type WorkflowStatus =
   | "draft"
@@ -116,6 +117,8 @@ export interface WorkflowPlan {
   businessPolicies?: WorkflowBusinessPolicy[];
   /** Optional so drafts predating the local approval prototype remain loadable. */
   approvalRequests?: ApprovalRequest[];
+  /** Optional so drafts predating local simulation remain loadable. */
+  executionRuns?: import("./execution/types").ExecutionRun[];
 }
 
 export interface WorkflowValidation {
@@ -190,6 +193,7 @@ export function duplicateWorkflowDraft(plan: WorkflowPlan, timestamp = new Date(
     ...(planning ? { planning } : {}),
     businessPolicies: plan.businessPolicies?.map((policy) => ({ ...policy })),
     approvalRequests: [],
+    executionRuns: [],
     createdAt: timestamp,
     updatedAt: timestamp,
   };
@@ -309,10 +313,16 @@ function isApprovalSnapshot(value: unknown): boolean {
     typeof step.assignedRole === "string" && isRecord(step.inputs) && typeof step.expectedOutput === "string" && isStringList(step.dependsOn) &&
     (step.condition === undefined || typeof step.condition === "string"));
   const validClarifications = value.clarifications.every((item) => isRecord(item) && typeof item.id === "string" &&
-    typeof item.question === "string" && typeof item.answer === "string");
+    typeof item.question === "string" && typeof item.answer === "string" &&
+    (item.reason === undefined || typeof item.reason === "string") &&
+    (item.blocking === undefined || typeof item.blocking === "boolean") &&
+    (item.relatedStepIds === undefined || isStringList(item.relatedStepIds)));
   const validConfirmed = value.confirmedInformation.every((item) => isRecord(item) && typeof item.questionId === "string" &&
     typeof item.question === "string" && typeof item.answer === "string");
-  return validSteps && validClarifications && validConfirmed;
+  return validSteps && validClarifications && validConfirmed &&
+    (value.snapshotVersion === undefined || value.snapshotVersion === 2) &&
+    (value.assumptions === undefined || isStringList(value.assumptions)) &&
+    (value.warnings === undefined || isStringList(value.warnings));
 }
 
 function isApprovalRequest(value: unknown): value is ApprovalRequest {
@@ -368,6 +378,8 @@ function isWorkflow(value: unknown): value is WorkflowPlan {
     (!("objective" in value) || typeof value.objective === "string") &&
     (!("businessPolicies" in value) || isWorkflowBusinessPolicies(value.businessPolicies)) &&
     (!("approvalRequests" in value) || (isApprovalRequests(value.approvalRequests) && value.approvalRequests.every((request) => request.workflowId === value.id))) &&
+    (!("executionRuns" in value) || (Array.isArray(value.executionRuns) && value.executionRuns.every(isValidExecutionRun) &&
+      new Set(value.executionRuns.map((run) => run.id)).size === value.executionRuns.length && value.executionRuns.every((run) => run.workflowId === value.id))) &&
     (!("planning" in value) || isWorkflowPlanningMetadata(value.planning));
 }
 

@@ -4,7 +4,7 @@
 
 RELAY AI is an AI-powered workflow orchestration platform in development. It aims to turn natural-language instructions into structured workflows that can be validated, reviewed by a human when needed, and executed with clear activity history.
 
-> **Project status:** Early development. The local prototype uses a deterministic, rule-based planning engine to turn supported business instructions into editable workflow drafts. It does not use an LLM, connect to external systems, or perform approvals or workflow execution.
+> **Project status:** Local prototype. It uses a deterministic, rule-based planning engine, local structural and policy validation, and browser-stored human review records. Its dry-run simulation is local-only: it does not connect to integrations or perform real business actions.
 
 ## The problem
 
@@ -102,6 +102,16 @@ Reviewer names are not authenticated identities, approval does not verify organi
 
 Run `npm test` for planner, validation, and approval tests.
 
+## Phase 5: safe local workflow simulation
+
+The Builder can create an explicitly confirmed dry-run preview and simulate a workflow one step at a time. The independent modules under `src/lib/execution/` recheck structural and policy validation, dependency integrity, unresolved blocking clarifications, supported action types, retry settings, and any current required approval before a run can be queued. Required review must match the canonical snapshot of the current workflow; optional-only review does not gate simulation.
+
+Built-in adapters for the supported action types only produce deterministic illustrative outputs. They do not send notifications, create tasks, update records, schedule work, contact integrations, or call a network service. Run records include frozen inputs, dependency references, individual attempts, idempotency keys, simulated output or error, timestamps, and an event history. Failed steps block their dependents; retries are limited by the workflow's 0–3 retry setting and retryable local adapter errors. A user can cancel queued or active local simulation; this does not cancel any outside action because none is invoked.
+
+Execution history is stored as an optional field alongside a workflow in the existing `relay-ai.workflow-drafts.v1` localStorage format. Older drafts load without that field, malformed run history is preserved as a partially invalid item, and duplicated workflows start with no inherited run history. Save or update the workflow draft to persist newly created runs. Browser-local approval and run history are editable by the local user and are not tamper-proof, authenticated, or suitable as a production audit record. This phase does not implement a production executor, backend, authentication/RBAC, or integrations.
+
+Run `npm test` for planner, validation, approval, and execution-engine tests.
+
 ## Repository structure
 
 ```text
@@ -113,6 +123,11 @@ src/
     WorkflowBuilder.tsx
   lib/
     dependencies.ts
+    execution/
+      adapters.ts
+      engine.ts
+      guards.ts
+      types.ts
     planning/
       extraction.ts
       local-engine.ts

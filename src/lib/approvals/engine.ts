@@ -16,6 +16,7 @@ function stableSerialize(value: unknown): string {
 
 export function createWorkflowApprovalSnapshot(workflow: WorkflowPlan): ApprovalWorkflowSnapshot {
   const snapshot: ApprovalWorkflowSnapshot = {
+    snapshotVersion: 2,
     name: workflow.name,
     instruction: workflow.instruction,
     objective: workflow.objective ?? workflow.planning?.objective ?? "",
@@ -34,10 +35,13 @@ export function createWorkflowApprovalSnapshot(workflow: WorkflowPlan): Approval
     })),
     businessPolicies: (workflow.businessPolicies ?? []).map((policy) => ({ ...policy })).sort((left, right) => left.id.localeCompare(right.id)),
     clarifications: (workflow.planning?.clarifications ?? []).map((item) => ({
-      id: item.id, question: item.question, answer: item.answer ?? "", blocking: item.blocking,
+      id: item.id, question: item.question, answer: item.answer ?? "", reason: item.reason,
+      blocking: item.blocking, relatedStepIds: [...item.relatedStepIds].sort(),
     })).sort((left, right) => left.id.localeCompare(right.id)),
     confirmedInformation: (workflow.planning?.confirmedInformation ?? []).map((item) => ({ ...item }))
       .sort((left, right) => left.questionId.localeCompare(right.questionId)),
+    assumptions: [...(workflow.planning?.assumptions ?? [])],
+    warnings: [...(workflow.planning?.warnings ?? [])],
   };
   return JSON.parse(stableSerialize(snapshot)) as ApprovalWorkflowSnapshot;
 }
