@@ -123,13 +123,15 @@ Run `npm test` for planner, validation, approval, and execution-engine tests.
 The Monitoring section reads valid, unique execution runs from the existing `relay-ai.workflow-drafts.v1` browser storage. It derives outcome and retry counts, daily or weekly trends, workflow performance, a filterable history, event timelines, and recovery eligibility from saved run records. Run state changes for an already-saved workflow are persisted as run history without writing unrelated unsaved workflow edits. Success rate is completed runs divided by all terminal runs; queued and running runs are excluded. Durations require valid nonnegative creation and completion timestamps. Invalid and duplicate run records are excluded from calculations, and legacy runs are shown without invented events or snapshots. No sample activity or external telemetry is generated.
 
 
-### Phase 7: local FastAPI + SQLite persistence foundation
+### Phase 7: local FastAPI + SQLite persistence and frontend integration
 
-A separate local FastAPI service now provides versioned workflow CRUD and persisted execution-run records in SQLite. The API includes health checks, paginated workflow/run reads, optimistic concurrency for workflow and run updates, duplicate-ID handling, foreign-key cleanup, and validation that persisted execution records are explicitly marked as local dry-runs. It binds to loopback by default and allows only the local Next.js origins through CORS.
+The Workflow Builder now loads and saves workflow drafts through the local FastAPI service. Monitoring reads persisted execution runs from SQLite. Workflow updates use backend optimistic-version checks, and execution-run records are synchronized through the dedicated run endpoints.
 
-The backend is in `backend/`. See [backend setup and API documentation](backend/README.md). Start it in a second terminal with the commands documented there, then check `http://127.0.0.1:8000/health`.
+On the first connection to an empty backend, valid existing browser drafts and their local dry-run histories are imported automatically. The original `relay-ai.workflow-drafts.v1` browser data is not cleared or removed; it remains a recovery copy. If the API is unavailable, the UI can show that untouched local copy in read-only mode and clearly reports that the backend must be reconnected before saving.
 
-**Integration boundary:** the existing Workflow Builder and Monitoring screens still use browser localStorage. The new API is an independently testable persistence service; the UI data-source migration and safe import of existing browser drafts are not yet enabled. Do not clear browser storage. Authentication, multi-user tenancy, real integrations, background workers, public deployment, and production-grade audit/security controls remain out of scope.
+The API base defaults to `http://127.0.0.1:8000`; optionally configure `NEXT_PUBLIC_RELAY_API_URL`. Start the backend and frontend in separate terminals. See [backend setup and API documentation](backend/README.md).
+
+Authentication, multi-user tenancy, real integrations, background workers, public deployment, and production-grade audit/security controls remain out of scope. This remains a local-only prototype; do not expose the unauthenticated API to a public network.
 
 ## Repository structure
 
