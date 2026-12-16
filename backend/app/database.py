@@ -26,7 +26,8 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
 
 
 def initialize_database(path: Path | None = None) -> None:
-    with connect(path) as connection:
+    connection = connect(path)
+    try:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(
             """
@@ -52,6 +53,8 @@ def initialize_database(path: Path | None = None) -> None:
             CREATE INDEX IF NOT EXISTS idx_runs_status ON execution_runs(status);
             """
         )
+    finally:
+        connection.close()
 
 
 def encode_json(value: dict[str, Any]) -> str:
