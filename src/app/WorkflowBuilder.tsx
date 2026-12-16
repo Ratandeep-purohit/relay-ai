@@ -263,6 +263,7 @@ export default function WorkflowBuilder({ visible = true, focusRun, onFocusRunHa
         }
       }
       for (const previous of drafts) if (!nextIds.has(previous.id)) await deleteRemoteWorkflow(previous.id);
+      setStorageError("");
       try { persistDrafts(next); } catch (error) {
         if (!(error instanceof WorkflowStorageError)) throw error;
         setStorageError("Saved to SQLite. The browser recovery copy could not be refreshed; its existing data was left untouched.");
