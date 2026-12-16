@@ -64,9 +64,12 @@ test("KPIs use terminal-run success denominator and exclude incomplete duration 
   assert.equal(metrics.blocked, 1);
   assert.equal(metrics.terminal, 4);
   assert.equal(metrics.successRate, 0.25);
-  assert.equal(metrics.averageDurationMs, 4500);
+  assert.equal(metrics.averageDurationMs, 4000);
   assert.equal(executionDurationMs(running), null);
+  assert.equal(executionDurationMs(blocked), null);
   assert.equal(executionDurationMs({ ...completed, completedAt: "invalid" }), null);
+  const legacy = { ...Object.fromEntries(Object.entries(completed).filter(([key]) => !["snapshotVersion", "snapshotFingerprint", "executionSnapshot"].includes(key))), startedAt: undefined };
+  assert.equal(executionDurationMs(legacy), 5000, "legacy records retain a createdAt fallback when startedAt was not stored");
 });
 
 test("invalid and duplicate records are excluded while a legacy run without snapshot remains valid", () => {
