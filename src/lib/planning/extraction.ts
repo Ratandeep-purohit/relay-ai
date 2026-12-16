@@ -93,7 +93,7 @@ function subjectAfter(clause: string, match: RegExpExecArray): string {
     break;
   }
   const tail = nextAction ? remainder.slice(0, nextAction.index) : remainder;
-  return cleanPhrase(tail.replace(/^(?:to|for|about|that|it)\\s+/i, ""));
+  return cleanPhrase(tail.replace(/^(?:to|for|about|that|it)\\s+/i, "").replace(/^and\\s+organize\\s+/i, ""));
 }
 
 function isNegated(clause: string, actionIndex: number): boolean {
@@ -172,7 +172,7 @@ function coalesceRelatedCaptureActions(actions: ActionIntent[]): ActionIntent[] 
       .filter(Boolean)
       .filter((value, index, values) => values.findIndex((candidate) => normalizeForMatching(candidate) === normalizeForMatching(value)) === index)
       .join(" and ");
-    result[relatedIndex] = { ...existing, target: combinedTarget, phrase: `${existing.phrase}; ${action.phrase}` };
+    result[relatedIndex] = { ...existing, target: combinedTarget, phrase: existing.phrase };
   }
   return result;
 }
