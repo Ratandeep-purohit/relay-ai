@@ -43,7 +43,7 @@ const actionRules: ActionRule[] = [
 ];
 
 const actionStarts = "captur\\w*|collect\\w*|gather\\w*|obtain\\w*|receiv\\w*|validat\\w*|calculat\\w*|comput\\w*|estimat\\w*|prepar\\w*|draft\\w*|generat\\w*|record\\w*|extract\\w*|understand\\w*|classif\\w*|categor\\w*|analys\\w*|analyz\\w*|review\\w*|check\\w*|verif\\w*|creat\\w*|open\\w*|rais\\w*|log\\w*|assign\\w*|rout\\w*|allocat\\w*|delegat\\w*|request\\w*|ask\\w*|get\\w*|seek\\w*|secur\\w*|notif\\w*|inform\\w*|send\\w*|schedul\\w*|arrang\\w*|book\\w*|plan\\w*|updat\\w*|chang\\w*|modif\\w*|edit\\w*|ship\\w*|deliver\\w*|refund\\w*|cancel\\w*|delet\\w*|pay\\w*|purchas\\w*|print\\w*|sign\\w*|export\\w*|transfer\\w*|archiv\\w*";
-const splitActions = new RegExp(`[.;,\\n]+|\\bthen\\b|\\bbut\\s+(?=(?:${actionStarts})\\b)|\\band\\s+(?=(?:${actionStarts})\\b)`, "gi");
+const splitActions = new RegExp(`[.;,\\n]+|\\bthen\\b|\\bto\\s+(?=(?:${actionStarts})\\b)|\\bbut\\s+(?=(?:${actionStarts})\\b)|\\band\\s+(?=(?:${actionStarts})\\b)`, "gi");
 
 const entityRules: Array<{ type: string; label: string; pattern: RegExp }> = [
   { type: "customer", label: "Customer", pattern: /\b(customer|client|buyer)\b/i },
@@ -142,23 +142,57 @@ function extractUnsupportedActions(text: string): ActionIntent[] {
   return unresolved;
 }
 
+function coalesceRelatedCaptureActions(actions: ActionIntent[]): ActionIntent[] {
+  const result: ActionIntent[] = [];
+  for (const action of actions) {
+    if (action.actionType !== "capture_information") {
+      result.push(action);
+      continue;
+    }
+    const target = normalizeForMatching(action.target || action.phrase);
+    const relatedIndex = result.findIndex((existing) =>
+      existing.actionType === "capture_information" &&
+      /\\b(customer|client|buyer)\\b/.test(normalizeForMatching(existing.target || existing.phrase)) &&
+      /\\b(customer|client|buyer)\\b/.test(target),
+    );
+    if (relatedIndex < 0) {
+      result.push(action);
+      continue;
+    }
+    const existing = result[relatedIndex];
+    const combinedTarget = [existing.target, action.target]
+      .map((value) => value.trim())
+      .filter(Boolean)
+      .filter((value, index, values) => values.findIndex((candidate) => normalizeForMatching(candidate) === normalizeForMatching(value)) === index)
+      .join(" and ");
+    result[relatedIndex] = { ...existing, target: combinedTarget, phrase: `${existing.phrase}; ${action.phrase}` };
+  }
+  return result;
+}
+
 export function identifyActions(instruction: string, clarificationAnswers: Record<string, string> = {}): ActionIntent[] {
   const condition = /\b(only if|if|unless)\s+([^,.;]+)[,;]\s*[^.;]+/i.exec(instruction);
   const conditionText = condition ? `${condition[1].toLowerCase()} ${cleanPhrase(condition[2])}` : undefined;
   const conditionStart = condition?.index ?? -1;
   const conditionEnd = condition ? instruction.slice(conditionStart).search(/[.;]/) : -1;
   const conditionalBoundary = condition ? (conditionEnd < 0 ? instruction.length : conditionStart + conditionEnd) : -1;
-  const originalActions = extractSupportedActions(instruction, "user").map((action) => {
+  const supported = extractSupportedActions(instruction, "user").map((action) => {
     const actionIndex = instruction.indexOf(action.phrase);
     return conditionText && actionIndex >= conditionStart && actionIndex <= conditionalBoundary ? { ...action, condition: conditionText } : action;
   });
+  const originalActions = coalesceRelatedCaptureActions(supported);
   const unsupported = extractUnsupportedActions(instruction);
   const answer = clarificationAnswers["unresolved-action"]?.trim();
   const answerActions = answer ? extractSupportedActions(answer, "confirmed") : [];
   const answerHasUnsupportedAction = answer ? extractUnsupportedActions(answer).length > 0 : false;
   const clarificationActions = unsupported.length === 1 && answerActions.length === 1 && !answerHasUnsupportedAction &&
     clarificationTargetsOverlap(unsupported[0].phrase, answerActions[0].target || answerActions[0].phrase) ? answerActions : [];
-  return [...originalActions, ...clarificationActions, ...(clarificationActions.length ? [] : unsupported)];
+  const orderedOriginal = [...originalActions, ...unsupported].sort((left, right) => {
+    const leftIndex = instruction.indexOf(left.phrase);
+    const rightIndex = instruction.indexOf(right.phrase);
+    return (leftIndex < 0 ? Number.MAX_SAFE_INTEGER : leftIndex) - (rightIndex < 0 ? Number.MAX_SAFE_INTEGER : rightIndex);
+  });
+  return [...orderedOriginal, ...clarificationActions];
 }
 
 function clarificationTargetsOverlap(unresolvedPhrase: string, answerTarget: string): boolean {
