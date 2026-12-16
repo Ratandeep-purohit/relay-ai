@@ -81,3 +81,32 @@ def test_rejects_duplicate_step_ids(tmp_path):
         invalid["steps"].append(dict(invalid["steps"][0]))
         response = client.post("/api/v1/workflows", json={"workflow": invalid})
         assert response.status_code == 422
+
+
+def test_run_updates_use_optimistic_timestamp_and_keep_creation_time_immutable(tmp_path):
+    app = create_app(tmp_path / "test.sqlite3")
+    with TestClient(app) as client:
+        assert client.post("/api/v1/workflows", json={"workflow": workflow_payload()}).status_code == 201
+        run = run_payload()
+        assert client.post("/api/v1/workflows/workflow-1/runs", json={"run": run}).status_code == 201
+
+        updated_run = {**run, "status": "completed", "updatedAt": "2026-12-16T10:02:00.000Z"}
+        updated = client.put(
+            "/api/v1/workflows/workflow-1/runs/run-1",
+            json={"run": updated_run, "expected_updated_at": run["updatedAt"]},
+        )
+        assert updated.status_code == 200
+        assert updated.json()["status"] == "completed"
+
+        stale = client.put(
+            "/api/v1/workflows/workflow-1/runs/run-1",
+            json={"run": updated_run, "expected_updated_at": run["updatedAt"]},
+        )
+        assert stale.status_code == 409
+
+        invalid_created_at = {**updated_run, "createdAt": "2026-12-16T10:03:00.000Z"}
+        immutable = client.put(
+            "/api/v1/workflows/workflow-1/runs/run-1",
+            json={"run": invalid_created_at},
+        )
+        assert immutable.status_code == 422
