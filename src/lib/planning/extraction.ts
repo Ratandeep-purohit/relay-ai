@@ -42,7 +42,7 @@ const actionRules: ActionRule[] = [
   { actionType: "update_record", pattern: /\b(updat\w*|chang\w*|modif\w*|edit\w*)\b(?=.{0,100}\b(record|profile|order|account|details|crm)\b)/i },
 ];
 
-const actionStarts = "captur\w*|collect\w*|gather\w*|obtain\w*|receiv\w*|validat\w*|calculat\w*|comput\w*|estimat\w*|prepar\w*|draft\w*|generat\w*|record\w*|extract\w*|understand\w*|classif\w*|categor\w*|analys\w*|analyz\w*|review\w*|check\w*|verif\w*|creat\w*|open\w*|rais\w*|log\w*|assign\w*|rout\w*|allocat\w*|delegat\w*|request\w*|ask\w*|get\w*|seek\w*|secur\w*|notif\w*|inform\w*|send\w*|schedul\w*|arrang\w*|book\w*|plan\w*|updat\w*|chang\w*|modif\w*|edit\w*|ship\w*|deliver\w*|refund\w*|cancel\w*|delet\w*|pay\w*|purchas\w*|print\w*|sign\w*|export\w*|transfer\w*|archiv\w*";
+const actionStarts = "captur\\w*|collect\\w*|gather\\w*|obtain\\w*|receiv\\w*|validat\\w*|calculat\\w*|comput\\w*|estimat\\w*|prepar\\w*|draft\\w*|generat\\w*|record\\w*|extract\\w*|understand\\w*|classif\\w*|categor\\w*|analys\\w*|analyz\\w*|review\\w*|check\\w*|verif\\w*|creat\\w*|open\\w*|rais\\w*|log\\w*|assign\\w*|rout\\w*|allocat\\w*|delegat\\w*|request\\w*|ask\\w*|get\\w*|seek\\w*|secur\\w*|notif\\w*|inform\\w*|send\\w*|schedul\\w*|arrang\\w*|book\\w*|plan\\w*|updat\\w*|chang\\w*|modif\\w*|edit\\w*|ship\\w*|deliver\\w*|refund\\w*|cancel\\w*|delet\\w*|pay\\w*|purchas\\w*|print\\w*|sign\\w*|export\\w*|transfer\\w*|archiv\\w*";
 const splitActions = new RegExp(`[.;,\\n]+|\\bthen\\b|\\bbut\\s+(?=(?:${actionStarts})\\b)|\\band\\s+(?=(?:${actionStarts})\\b)`, "gi");
 
 const entityRules: Array<{ type: string; label: string; pattern: RegExp }> = [
