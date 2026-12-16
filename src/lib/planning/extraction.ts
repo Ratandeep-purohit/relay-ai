@@ -101,6 +101,11 @@ function extractSupportedActions(text: string, source: ActionIntent["source"]): 
       .map((rule) => ({ rule, match: rule.pattern.exec(clause) }))
       .filter((entry): entry is { rule: ActionRule; match: RegExpExecArray } => entry.match !== null)
       .sort((left, right) => left.match.index - right.match.index)[0];
+    const unsupportedMatch = unsupportedRules
+      .map((rule) => ({ rule, match: rule.pattern.exec(clause) }))
+      .filter((entry): entry is { rule: (typeof unsupportedRules)[number]; match: RegExpExecArray } => entry.match !== null && !isNegated(clause, entry.match.index))
+      .sort((left, right) => left.match.index - right.match.index)[0];
+    if (unsupportedMatch && (!match || unsupportedMatch.match.index < match.match.index)) continue;
     if (!match) continue;
     if (isNegated(clause, match.match.index)) continue;
     const phrase = cleanPhrase(clause.slice(match.match.index));
@@ -126,9 +131,13 @@ function extractUnsupportedActions(text: string): ActionIntent[] {
   for (const clause of text.split(splitActions).map((part) => part.trim()).filter(Boolean)) {
     const supported = actionRules.map((rule) => rule.pattern.exec(clause)).filter((item): item is RegExpExecArray => item !== null)
       .sort((left, right) => left.index - right.index)[0];
-    if (supported) continue;
-    const unsupported = unsupportedRules.map((rule) => ({ rule, match: rule.pattern.exec(clause) })).find((entry) => entry.match !== null && !isNegated(clause, entry.match.index));
-    if (unsupported) unresolved.push({ actionType: "generic_action", phrase: cleanPhrase(clause), target: cleanPhrase(clause), source: "user", unresolved: true });
+    const unsupported = unsupportedRules
+      .map((rule) => ({ rule, match: rule.pattern.exec(clause) }))
+      .filter((entry): entry is { rule: (typeof unsupportedRules)[number]; match: RegExpExecArray } => entry.match !== null && !isNegated(clause, entry.match.index))
+      .sort((left, right) => left.match.index - right.match.index)[0];
+    if (unsupported && (!supported || unsupported.match.index < supported.index)) {
+      unresolved.push({ actionType: "generic_action", phrase: cleanPhrase(clause), target: cleanPhrase(clause), source: "user", unresolved: true });
+    }
   }
   return unresolved;
 }
