@@ -88,12 +88,12 @@ function subjectAfter(clause: string, match: RegExpExecArray): string {
   let nextAction: RegExpExecArray | null = null;
   for (const candidate of remainder.matchAll(nextActionPattern)) {
     // “prepared quotation” is a noun phrase, not a second preparation action.
-    if (/^prepar\w*$/i.test(candidate[0]) && /^\s+(?:(?:a|an|the)\\s+)?(?:customer\\s+)?(?:quotation|quote|estimate|sales proposal)\b/i.test(remainder.slice(candidate.index! + candidate[0].length))) continue;
+    if (/^prepar\w*$/i.test(candidate[0]) && /^\s+(?:(?:a|an|the)\s+)?(?:customer\s+)?(?:quotation|quote|estimate|sales proposal)\b/i.test(remainder.slice(candidate.index! + candidate[0].length))) continue;
     nextAction = candidate as RegExpExecArray;
     break;
   }
   const tail = nextAction ? remainder.slice(0, nextAction.index) : remainder;
-  return cleanPhrase(tail.replace(/^(?:to|for|about|that|it)\s+/i, "").replace(/^and\\s+organize\s+/i, ""));
+  return cleanPhrase(tail.replace(/^(?:to|for|about|that|it)\s+/i, "").replace(/^and\s+organize\s+/i, ""));
 }
 
 function isNegated(clause: string, actionIndex: number): boolean {
