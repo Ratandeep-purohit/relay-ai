@@ -88,7 +88,7 @@ export default function ExecutionMonitoring({ onOpenRun }: { onOpenRun: (workflo
     ["Cancelled", metrics.cancelled.toLocaleString(), "Cancelled runs", Activity],
     ["Running", metrics.running.toLocaleString(), "Active persisted runs", RotateCcw],
     ["Success rate", metrics.successRate === null ? "—" : `${(metrics.successRate * 100).toFixed(1)}%`, "Completed ÷ all terminal runs", CheckCircle2],
-    ["Average duration", formatDuration(metrics.averageDurationMs), "Terminal records with valid timestamps", Clock3],
+    ["Average duration", formatDuration(metrics.averageDurationMs), "Started-to-completed time; legacy fallback where needed", Clock3],
   ] as const;
 
   return <div className="mx-auto max-w-[1500px] space-y-5 px-4 py-6 sm:px-7 lg:px-9">
