@@ -6,7 +6,8 @@ import {
 } from "recharts";
 import { Activity, AlertCircle, CheckCircle2, ChevronLeft, ChevronRight, Clock3, RotateCcw, Search } from "lucide-react";
 import type { ExecutionRunStatus } from "@/lib/execution/types";
-import { loadDrafts, WORKFLOW_DRAFTS_UPDATED_EVENT } from "@/lib/workflow-storage";
+import { loadDrafts } from "@/lib/workflow-storage";
+import { loadWorkspace } from "@/lib/api";
 import {
   buildExecutionTrends, buildOutcomeDistribution, buildWorkflowPerformance, calculateMonitoringMetrics,
   executionDurationMs, formatDuration, getExecutionRecords, getRunRecoverySteps, selectExecutionHistory,
@@ -49,20 +50,28 @@ export default function ExecutionMonitoring({ onOpenRun }: { onOpenRun: (workflo
   const [selectedRunId, setSelectedRunId] = useState("");
 
   useEffect(() => {
-    function refresh() {
-      const result = loadDrafts();
-      setDrafts(result.drafts);
-      setAvailable(result.canWrite);
-      setStorageMessage(result.issue ?? "");
-      setLoading(false);
+    let active = true;
+    async function refresh() {
+      try {
+        const result = await loadWorkspace();
+        if (!active) return;
+        setDrafts(result.drafts);
+        setAvailable(true);
+        setStorageMessage(result.migrated ? "Imported " + result.migrated + " legacy workflow(s) into SQLite." : "");
+      } catch (error) {
+        if (!active) return;
+        const local = loadDrafts();
+        setDrafts(local.drafts);
+        setAvailable(false);
+        setStorageMessage(error instanceof Error ? error.message : "SQLite backend is unavailable. Showing the browser recovery copy.");
+      } finally {
+        if (active) setLoading(false);
+      }
     }
-    refresh();
-    window.addEventListener("storage", refresh);
-    window.addEventListener(WORKFLOW_DRAFTS_UPDATED_EVENT, refresh);
+    void refresh();
     window.addEventListener("focus", refresh);
     return () => {
-      window.removeEventListener("storage", refresh);
-      window.removeEventListener(WORKFLOW_DRAFTS_UPDATED_EVENT, refresh);
+      active = false;
       window.removeEventListener("focus", refresh);
     };
   }, []);
@@ -92,7 +101,7 @@ export default function ExecutionMonitoring({ onOpenRun }: { onOpenRun: (workflo
   ] as const;
 
   return <div className="mx-auto max-w-[1500px] space-y-5 px-4 py-6 sm:px-7 lg:px-9">
-    <header className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-[10px] font-semibold uppercase tracking-[0.13em] text-[#84919a]">Workflow operations</p><h1 className="mt-1.5 text-[25px] font-semibold tracking-[-0.04em] text-[#1d2b34]">Execution monitoring</h1><p className="mt-1 text-[11px] text-[#78858d]">Local view of saved execution runs and their recorded outcomes.</p></div><span className="inline-flex items-center gap-1.5 rounded border border-[#e1e7e8] bg-white px-2.5 py-1.5 text-[9px] font-medium text-[#63757e]"><span className="h-1.5 w-1.5 rounded-full bg-[#7c9b85]" /> Browser-local records</span></header>
+    <header className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-[10px] font-semibold uppercase tracking-[0.13em] text-[#84919a]">Workflow operations</p><h1 className="mt-1.5 text-[25px] font-semibold tracking-[-0.04em] text-[#1d2b34]">Execution monitoring</h1><p className="mt-1 text-[11px] text-[#78858d]">SQLite-backed view of saved local simulation runs and their recorded outcomes.</p></div><span className="inline-flex items-center gap-1.5 rounded border border-[#e1e7e8] bg-white px-2.5 py-1.5 text-[9px] font-medium text-[#63757e]"><span className="h-1.5 w-1.5 rounded-full bg-[#7c9b85]" /> SQLite backend</span></header>
     {storageMessage && <div role="status" className={`rounded border px-3 py-2 text-[10px] leading-4 ${available ? "border-[#e8dfc9] bg-[#fcfaf5] text-[#7f704f]" : "border-[#ead8d5] bg-[#fcf7f6] text-[#925f58]"}`}>{storageMessage}{available ? " Invalid records are excluded from metrics." : " Stored metrics are unavailable until browser storage can be read."}</div>}
     {loading ? <section className="rounded-md border border-[#dfe5e8] bg-white p-8 text-center text-[11px] text-[#839098]">Loading saved execution records…</section> : !available ? <section className="rounded-md border border-[#dfe5e8] bg-white p-8 text-center"><AlertCircle size={20} className="mx-auto text-[#a16a61]" /><h2 className="mt-3 text-[12px] font-semibold text-[#43535c]">Monitoring data is unavailable</h2><p className="mt-1 text-[10px] text-[#87939b]">Browser storage could not be read safely. No metrics are shown.</p></section> : <>
       <section aria-label="Execution metrics" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-8">{kpis.map(([label, value, note, icon]) => <MetricCard key={label} label={label} value={value} note={note} icon={icon} />)}</section>
