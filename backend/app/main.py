@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from .database import connect, decode_json, encode_json, initialize_database
@@ -146,12 +146,13 @@ def create_app(database_file: str | Path | None = None) -> FastAPI:
             connection.execute("UPDATE workflows SET name=?,payload_json=?,version=?,updated_at=? WHERE id=?", (workflow["name"], encode_json(workflow), version, timestamp, workflow_id))
         return {"id": workflow_id, "name": workflow["name"], "version": version, "created_at": row["created_at"], "updated_at": timestamp, "workflow": workflow}
 
-    @application.delete("/api/v1/workflows/{workflow_id}", status_code=204)
-    def delete_workflow(workflow_id: str) -> None:
+    @application.delete("/api/v1/workflows/{workflow_id}", status_code=204, response_class=Response)
+    def delete_workflow(workflow_id: str) -> Response:
         with db() as connection:
             cursor = connection.execute("DELETE FROM workflows WHERE id=?", (workflow_id,))
             if cursor.rowcount == 0:
                 raise HTTPException(404, detail="Workflow not found.")
+        return Response(status_code=204)
 
     @application.get("/api/v1/workflows/{workflow_id}/runs", response_model=list[RunRecord])
     def list_workflow_runs(workflow_id: str, limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0)) -> list[dict[str, Any]]:
