@@ -88,7 +88,7 @@ export default function ExecutionMonitoring({ onOpenRun }: { onOpenRun: (workflo
     ["Cancelled", metrics.cancelled.toLocaleString(), "Cancelled runs", Activity],
     ["Running", metrics.running.toLocaleString(), "Active persisted runs", RotateCcw],
     ["Success rate", metrics.successRate === null ? "—" : `${(metrics.successRate * 100).toFixed(1)}%`, "Completed ÷ all terminal runs", CheckCircle2],
-    ["Average duration", formatDuration(metrics.averageDurationMs), "Terminal records with valid timestamps", Clock3],
+    ["Average duration", formatDuration(metrics.averageDurationMs), "Started-to-completed time; legacy fallback where needed", Clock3],
   ] as const;
 
   return <div className="mx-auto max-w-[1500px] space-y-5 px-4 py-6 sm:px-7 lg:px-9">
@@ -96,7 +96,7 @@ export default function ExecutionMonitoring({ onOpenRun }: { onOpenRun: (workflo
     {storageMessage && <div role="status" className={`rounded border px-3 py-2 text-[10px] leading-4 ${available ? "border-[#e8dfc9] bg-[#fcfaf5] text-[#7f704f]" : "border-[#ead8d5] bg-[#fcf7f6] text-[#925f58]"}`}>{storageMessage}{available ? " Invalid records are excluded from metrics." : " Stored metrics are unavailable until browser storage can be read."}</div>}
     {loading ? <section className="rounded-md border border-[#dfe5e8] bg-white p-8 text-center text-[11px] text-[#839098]">Loading saved execution records…</section> : !available ? <section className="rounded-md border border-[#dfe5e8] bg-white p-8 text-center"><AlertCircle size={20} className="mx-auto text-[#a16a61]" /><h2 className="mt-3 text-[12px] font-semibold text-[#43535c]">Monitoring data is unavailable</h2><p className="mt-1 text-[10px] text-[#87939b]">Browser storage could not be read safely. No metrics are shown.</p></section> : <>
       <section aria-label="Execution metrics" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-8">{kpis.map(([label, value, note, icon]) => <MetricCard key={label} label={label} value={value} note={note} icon={icon} />)}</section>
-      <div className="rounded border border-[#e1e6e8] bg-[#fbfcfc] px-3 py-2 text-[9px] leading-4 text-[#78868e]">Success rate denominator: terminal runs only (successful, failed, partial, cancelled, and blocked); queued and running records are excluded. Average duration includes only terminal runs with valid, nonnegative created and completion timestamps. No saved runs means zero activity; “—” means a metric has no eligible denominator.</div>
+      <div className="rounded border border-[#e1e6e8] bg-[#fbfcfc] px-3 py-2 text-[9px] leading-4 text-[#78868e]">Success rate denominator: terminal runs only (successful, failed, partial, cancelled, and blocked); queued and running records are excluded. Average duration uses started-to-completed time for snapshot-backed runs (legacy records fall back to createdAt); invalid or negative durations are excluded. No saved runs means zero activity; “—” means a metric has no eligible denominator.</div>
       {records.length === 0 ? <section className="rounded-md border border-dashed border-[#d6dfe2] bg-white p-8 text-center"><Activity size={21} className="mx-auto text-[#91a0a7]" /><h2 className="mt-3 text-[12px] font-semibold text-[#43535c]">No saved execution activity</h2><p className="mt-1 text-[10px] text-[#87939b]">Once a local simulation run is saved with a workflow draft, its records will appear here.</p></section> : <>
         <section className="grid gap-4 xl:grid-cols-[1.55fr_1fr]">
           <ChartCard title="Execution trends" detail={`Runs grouped ${trends.grouping === "daily" ? "by day" : "by week (Monday start)"} from recorded creation times.`}>
@@ -111,7 +111,7 @@ export default function ExecutionMonitoring({ onOpenRun }: { onOpenRun: (workflo
             <div className="grid h-full grid-cols-2 content-center gap-2.5 sm:grid-cols-3">{[
               ["Automatic retries", metrics.automaticRetries], ["Manual retries", metrics.manualRetries], ["Runs needing recovery", metrics.runsRequiringRecovery],
               ["Retryable failed steps", metrics.retryableFailedSteps], ["Non-retryable failed steps", metrics.nonRetryableFailedSteps], ["Manual retry eligible", metrics.manuallyRetryableSteps],
-              ["Retry limits exhausted", metrics.exhaustedRetrySteps], ["Runs with skipped dependents", metrics.skippedDependentRuns],
+              ["Manual retry allowance exhausted", metrics.exhaustedRetrySteps], ["Runs with skipped dependents", metrics.skippedDependentRuns],
             ].map(([label, count]) => <div key={label} className="rounded border border-[#e8ecee] bg-[#fbfcfc] p-3"><p className="text-[19px] font-semibold text-[#334953]">{count}</p><p className="mt-1 text-[9px] leading-3.5 text-[#849199]">{label}</p></div>)}</div>
           </ChartCard>
           <ChartCard title="Workflow performance" detail="Run count and terminal outcome rate per workflow; success rate uses the terminal-run denominator above.">

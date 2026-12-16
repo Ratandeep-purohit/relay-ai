@@ -64,9 +64,12 @@ test("KPIs use terminal-run success denominator and exclude incomplete duration 
   assert.equal(metrics.blocked, 1);
   assert.equal(metrics.terminal, 4);
   assert.equal(metrics.successRate, 0.25);
-  assert.equal(metrics.averageDurationMs, 4500);
+  assert.equal(metrics.averageDurationMs, 4000);
   assert.equal(executionDurationMs(running), null);
+  assert.equal(executionDurationMs(blocked), null);
   assert.equal(executionDurationMs({ ...completed, completedAt: "invalid" }), null);
+  const legacy = { ...Object.fromEntries(Object.entries(completed).filter(([key]) => !["snapshotVersion", "snapshotFingerprint", "executionSnapshot"].includes(key))), startedAt: undefined };
+  assert.equal(executionDurationMs(legacy), 5000, "legacy records retain a createdAt fallback when startedAt was not stored");
 });
 
 test("invalid and duplicate records are excluded while a legacy run without snapshot remains valid", () => {
@@ -114,7 +117,7 @@ test("outcome and workflow performance summaries group actual records", () => {
   assert.equal(performance[0].runs, 2);
   assert.equal(performance[0].successRate, 0.5);
   assert.equal(performance[0].failureRate, 0.5);
-  assert.equal(performance[0].averageDurationMs, 5000);
+  assert.equal(performance[0].averageDurationMs, 4000);
   assert.equal(performance[1].successRate, null);
 });
 
@@ -129,6 +132,7 @@ test("retry analytics expose automatic counts, recovery eligibility, and skipped
   assert.equal(metrics.runsRequiringRecovery, 1);
   assert.equal(metrics.retryableFailedSteps, 1);
   assert.equal(metrics.manuallyRetryableSteps, 1);
+  assert.equal(metrics.exhaustedRetrySteps, 0, "using the automatic retry allowance must not exhaust manual recovery");
   assert.equal(getRunRecoverySteps(run)[0].eligible, true);
   let manuallyRetried = retryFailedStep(run, run.steps[0].stepId, { confirmed: true }).run;
   manuallyRetried = completeRunningStep(manuallyRetried, { adapters: { create_task: { simulate: () => ({ error: { message: "Still retryable", retryable: true } }) } } });
@@ -155,6 +159,7 @@ test("retry analytics expose automatic counts, recovery eligibility, and skipped
   const exhaustedMetrics = calculateMonitoringMetrics([record(exhausted)]);
   assert.equal(exhaustedMetrics.manualRetries, 3);
   assert.equal(exhaustedMetrics.exhaustedRetrySteps, 1);
+  assert.equal(getRunRecoverySteps(exhausted)[0].exhausted, true);
 });
 
 test("history supports text, status, workflow, date, duration sort, and bounded pages", () => {
