@@ -256,7 +256,12 @@ export default function WorkflowBuilder({ visible = true, focusRun, onFocusRunHa
     }
     try {
       const nextIds = new Set(next.map((draft) => draft.id));
-      for (const draft of next) await saveRemoteWorkflow(draft);
+      for (const draft of next) {
+        const previous = drafts.find((item) => item.id === draft.id);
+        if (!previous || draftContentForConflict(previous) !== draftContentForConflict(draft)) {
+          await saveRemoteWorkflow(draft);
+        }
+      }
       for (const previous of drafts) if (!nextIds.has(previous.id)) await deleteRemoteWorkflow(previous.id);
       try { persistDrafts(next); } catch (error) {
         if (!(error instanceof WorkflowStorageError)) throw error;
