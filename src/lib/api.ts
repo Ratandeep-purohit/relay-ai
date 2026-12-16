@@ -70,6 +70,7 @@ export async function saveWorkflow(workflow: WorkflowPlan): Promise<void> {
 
 export async function deleteWorkflow(id: string): Promise<void> {
   await request<void>("/api/v1/workflows/" + encodeURIComponent(id), { method: "DELETE" });
+  workflowVersions.delete(id);
 }
 
 export async function listRuns(): Promise<RunRecord[]> {
