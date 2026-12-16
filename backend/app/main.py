@@ -139,6 +139,9 @@ def create_app(database_file: str | Path | None = None) -> FastAPI:
                 raise HTTPException(404, detail="Workflow not found.")
             if body.expected_version is not None and body.expected_version != row["version"]:
                 raise HTTPException(409, detail="Workflow version changed. Reload before saving to avoid overwriting newer edits.")
+            stored_workflow = decode_json(row["payload_json"])
+            if workflow.get("createdAt") != stored_workflow.get("createdAt"):
+                raise HTTPException(422, detail="Workflow creation time is immutable.")
             version = row["version"] + 1
             connection.execute("UPDATE workflows SET name=?,payload_json=?,version=?,updated_at=? WHERE id=?", (workflow["name"], encode_json(workflow), version, timestamp, workflow_id))
         return {"id": workflow_id, "name": workflow["name"], "version": version, "created_at": row["created_at"], "updated_at": timestamp, "workflow": workflow}
