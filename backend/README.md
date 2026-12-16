@@ -58,6 +58,8 @@ python -m pytest -q
 
 Tests use temporary SQLite databases. No production database or network service is required.
 
-## Phase 7 boundaries
+## Phase 7 integration boundary
 
-This is the persistence API foundation. The existing browser-local frontend remains the active UI data source until the frontend API adapter is explicitly enabled and migrated. Do not delete or clear the existing `relay-ai.workflow-drafts.v1` browser data. Authentication, multi-user tenancy, real integrations, background workers, deployment, and production-grade audit controls are out of scope.
+The Workflow Builder and Monitoring screens use this local API for workflow and dry-run persistence. On first connection to an empty database, valid existing browser drafts and their run histories are imported. The original `relay-ai.workflow-drafts.v1` browser data is retained as a recovery copy and is never automatically cleared. If the API is unavailable, the UI displays the local recovery copy read-only and blocks saves until SQLite is reachable.
+
+Authentication, multi-user tenancy, real integrations, background workers, public deployment, and production-grade audit controls remain out of scope. Do not expose this unauthenticated prototype to a public network.
