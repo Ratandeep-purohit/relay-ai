@@ -417,3 +417,25 @@ test("a clarification cannot add multiple or unrelated actions without resolving
   assert.ok(multiple.steps.some((step) => step.actionType === "generic_action" && step.informationSource === "unresolved"));
   assert.ok(!multiple.steps.some((step) => step.actionType === "send_notification"));
 });
+
+test("preserves quotation workflow action coverage and flags unsupported calculation and preparation", () => {
+  const instruction = "Receive a customer quotation request, validate the customer details, calculate the quotation amount, and prepare a quotation for customer review.";
+  const actions = identifyActions(instruction);
+  assert.deepEqual(actions.map((action) => action.actionType), [
+    "capture_information", "extract_data", "generic_action", "generic_action",
+  ]);
+  assert.ok(actions[2].unresolved);
+  assert.ok(actions[3].unresolved);
+
+  const plan = localPlanningEngine.plan({ instruction });
+  assert.equal(plan.steps.length, 4);
+  assert.deepEqual(plan.steps.map((step) => step.actionType), [
+    "capture_information", "extract_data", "generic_action", "generic_action",
+  ]);
+  assert.equal(plan.planning.confidence, "low");
+  assert.ok(plan.planning.warnings.some((warning) => warning.includes("requested operation is unresolved")));
+  assert.ok(plan.planning.clarifications.some((item) => item.id === "unresolved-action" && item.blocking));
+  assert.deepEqual(plan.steps.slice(1).map((step) => step.dependsOn), [
+    [plan.steps[0].id], [plan.steps[1].id], [plan.steps[2].id],
+  ]);
+});
