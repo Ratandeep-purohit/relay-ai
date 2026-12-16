@@ -194,7 +194,7 @@ export function identifyActions(instruction: string, clarificationAnswers: Recor
   const answerHasUnsupportedAction = answer ? extractUnsupportedActions(answer).length > 0 : false;
   const clarificationActions = unsupported.length === 1 && answerActions.length === 1 && !answerHasUnsupportedAction &&
     clarificationTargetsOverlap(unsupported[0].phrase, answerActions[0].target || answerActions[0].phrase) ? answerActions : [];
-  const orderedOriginal = [...originalActions, ...unsupported].sort((left, right) => {
+  const orderedOriginal = [...originalActions, ...(clarificationActions.length ? [] : unsupported)].sort((left, right) => {
     const leftIndex = instruction.indexOf(left.phrase);
     const rightIndex = instruction.indexOf(right.phrase);
     return (leftIndex < 0 ? Number.MAX_SAFE_INTEGER : leftIndex) - (rightIndex < 0 ? Number.MAX_SAFE_INTEGER : rightIndex);
