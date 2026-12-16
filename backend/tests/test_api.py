@@ -110,3 +110,17 @@ def test_run_updates_use_optimistic_timestamp_and_keep_creation_time_immutable(t
             json={"run": invalid_created_at},
         )
         assert immutable.status_code == 422
+
+
+def test_workflow_creation_timestamp_is_immutable(tmp_path):
+    app = create_app(tmp_path / "test.sqlite3")
+    with TestClient(app) as client:
+        original = workflow_payload()
+        assert client.post("/api/v1/workflows", json={"workflow": original}).status_code == 201
+        changed = {**original, "createdAt": "2026-12-16T11:00:00.000Z"}
+        response = client.put(
+            "/api/v1/workflows/workflow-1",
+            json={"workflow": changed, "expected_version": 1},
+        )
+        assert response.status_code == 422
+        assert client.get("/api/v1/workflows/workflow-1").json()["workflow"]["createdAt"] == original["createdAt"]
