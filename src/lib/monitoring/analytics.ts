@@ -120,8 +120,9 @@ export function calculateMonitoringMetrics(records: ExecutionRecord[]): Monitori
       if (step.error?.retryable) {
         metrics.retryableFailedSteps += 1;
         if (getManualRetryEligibility(run, step.stepId).eligible) metrics.manuallyRetryableSteps += 1;
-        const automaticLimit = run.executionSnapshot?.settings.retryLimit ?? 0;
-        if (retries.manual >= 3 || automaticLimit > 0 && retries.automatic >= automaticLimit) metrics.exhaustedRetrySteps += 1;
+        // Automatic retries being exhausted does not prevent an explicit manual retry.
+        // This metric counts only steps that have consumed the separate manual-retry allowance.
+        if (retries.manual >= 3) metrics.exhaustedRetrySteps += 1;
       } else {
         metrics.nonRetryableFailedSteps += 1;
       }
@@ -192,7 +193,7 @@ export function getRunRecoverySteps(run: ExecutionRun): Array<{ step: StepExecut
     const retries = retryCounts(step);
     return {
       step, retryable: step.error?.retryable === true, eligible: eligibility.eligible, reason: eligibility.reason,
-      exhausted: step.error?.retryable === true && (retries.manual >= 3 || (run.executionSnapshot?.settings.retryLimit ?? 0) > 0 && retries.automatic >= (run.executionSnapshot?.settings.retryLimit ?? 0)),
+      exhausted: step.error?.retryable === true && retries.manual >= 3,
     };
   });
 }
