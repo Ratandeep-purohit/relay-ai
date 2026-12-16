@@ -94,7 +94,10 @@ function subjectAfter(clause: string, match: RegExpExecArray): string {
     break;
   }
   const tail = nextAction ? remainder.slice(0, nextAction.index) : remainder;
-  return cleanPhrase(tail.replace(/^(?:to|for|about|that|it)\s+/i, "").replace(/^and\s+organize\s+/i, ""));
+  // Purpose phrases such as “for follow-up” explain why a request is recorded;
+  // they are not the object being captured.
+  const objectTail = tail.replace(/\b(?:for|to)\s+follow[- ]?up\b.*$/i, "");
+  return cleanPhrase(objectTail.replace(/^(?:to|for|about|that|it)\s+/i, "").replace(/^and\s+organize\s+/i, ""));
 }
 
 function isNegated(clause: string, actionIndex: number): boolean {
@@ -117,7 +120,9 @@ function extractSupportedActions(text: string, source: ActionIntent["source"]): 
     if (!match) continue;
     if (isNegated(clause, match.match.index)) continue;
     const phrase = cleanPhrase(clause.slice(match.match.index));
-    const target = subjectAfter(clause, match.match) || cleanPhrase(phrase.replace(/^(receive|capture|collect|gather|obtain|record|extract|understand|classify|categorize|analyse|analyze|review|check|verify|create|open|raise|log|assign|route|allocate|delegate|request|get|seek|secure|notify|inform|send|schedule|arrange|book|plan|update|change|modify|edit)\b/i, ""));
+    const target = subjectAfter(clause, match.match) || cleanPhrase(phrase
+      .replace(/^(receive|capture|collect|gather|obtain|record|extract|understand|classify|categorize|analyse|analyze|review|check|verify|create|open|raise|log|assign|route|allocate|delegate|request|get|seek|secure|notify|inform|send|schedule|arrange|book|plan|update|change|modify|edit)\b/i, "")
+      .replace(/\b(?:for|to)\s+follow[- ]?up\b.*$/i, ""));
     const rolePrefix = clause.slice(0, match.match.index);
     const roleBeforeMatches = roleRules.filter((rule) => rule.pattern.test(rolePrefix))
       .filter((rule) => !roleRules.some((other) => other.label !== rule.label && other.label.toLowerCase().includes(rule.label.toLowerCase()) && other.pattern.test(rolePrefix)));
