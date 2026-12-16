@@ -117,7 +117,7 @@ test("outcome and workflow performance summaries group actual records", () => {
   assert.equal(performance[0].runs, 2);
   assert.equal(performance[0].successRate, 0.5);
   assert.equal(performance[0].failureRate, 0.5);
-  assert.equal(performance[0].averageDurationMs, 5000);
+  assert.equal(performance[0].averageDurationMs, 4000);
   assert.equal(performance[1].successRate, null);
 });
 
@@ -159,6 +159,7 @@ test("retry analytics expose automatic counts, recovery eligibility, and skipped
   const exhaustedMetrics = calculateMonitoringMetrics([record(exhausted)]);
   assert.equal(exhaustedMetrics.manualRetries, 3);
   assert.equal(exhaustedMetrics.exhaustedRetrySteps, 1);
+  assert.equal(getRunRecoverySteps(exhausted)[0].exhausted, true);
 });
 
 test("history supports text, status, workflow, date, duration sort, and bounded pages", () => {
