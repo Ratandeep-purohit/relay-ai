@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -79,8 +79,17 @@ def create_app(database_file: str | Path | None = None) -> FastAPI:
     origins = [item.strip() for item in os.getenv("RELAY_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",") if item.strip()]
     application.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=False, allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"], allow_headers=["Content-Type", "If-Match"])
 
-    def db() -> sqlite3.Connection:
-        return connect(db_path)
+    @contextmanager
+    def db() -> Iterator[sqlite3.Connection]:
+        connection = connect(db_path)
+        try:
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
 
     @application.get("/health")
     def health() -> dict[str, str]:
