@@ -111,7 +111,7 @@ export default function ExecutionMonitoring({ onOpenRun }: { onOpenRun: (workflo
             <div className="grid h-full grid-cols-2 content-center gap-2.5 sm:grid-cols-3">{[
               ["Automatic retries", metrics.automaticRetries], ["Manual retries", metrics.manualRetries], ["Runs needing recovery", metrics.runsRequiringRecovery],
               ["Retryable failed steps", metrics.retryableFailedSteps], ["Non-retryable failed steps", metrics.nonRetryableFailedSteps], ["Manual retry eligible", metrics.manuallyRetryableSteps],
-              ["Retry limits exhausted", metrics.exhaustedRetrySteps], ["Runs with skipped dependents", metrics.skippedDependentRuns],
+              ["Manual retry allowance exhausted", metrics.exhaustedRetrySteps], ["Runs with skipped dependents", metrics.skippedDependentRuns],
             ].map(([label, count]) => <div key={label} className="rounded border border-[#e8ecee] bg-[#fbfcfc] p-3"><p className="text-[19px] font-semibold text-[#334953]">{count}</p><p className="mt-1 text-[9px] leading-3.5 text-[#849199]">{label}</p></div>)}</div>
           </ChartCard>
           <ChartCard title="Workflow performance" detail="Run count and terminal outcome rate per workflow; success rate uses the terminal-run denominator above.">
