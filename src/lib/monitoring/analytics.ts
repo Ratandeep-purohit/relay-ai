@@ -73,9 +73,13 @@ function uniqueValidRuns(drafts: WorkflowPlan[]): ExecutionRecord[] {
 
 export function executionDurationMs(run: ExecutionRun): number | null {
   if (!terminalStatuses.has(run.status) || !run.completedAt) return null;
-  const created = Date.parse(run.createdAt);
+  // New snapshot-backed runs measure actual execution time, not time spent queued.
+  // Older records did not consistently persist startedAt, so retain a creation-time fallback for them.
+  const startValue = run.startedAt ?? (run.snapshotVersion === undefined ? run.createdAt : undefined);
+  if (!startValue) return null;
+  const started = Date.parse(startValue);
   const completed = Date.parse(run.completedAt);
-  return Number.isFinite(created) && Number.isFinite(completed) && completed >= created ? completed - created : null;
+  return Number.isFinite(started) && Number.isFinite(completed) && completed >= started ? completed - started : null;
 }
 
 function retryCounts(step: StepExecution): { automatic: number; manual: number } {
