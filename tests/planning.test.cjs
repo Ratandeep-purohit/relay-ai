@@ -439,3 +439,27 @@ test("preserves quotation workflow action coverage and flags unsupported calcula
     [plan.steps[0].id], [plan.steps[1].id], [plan.steps[2].id],
   ]);
 });
+
+
+test("parses customer quotation workflow without duplicate capture or truncated task and approval targets", () => {
+  const instruction = "Receive a customer quotation request, capture the customer information, extract and organize customer details, create a task for the Sales Executive to calculate the quotation amount, assign the task to the Sales Executive, and request approval for the prepared quotation before customer communication.";
+  const plan = localPlanningEngine.plan({ instruction, answers: { "responsible-roles": "Sales Executive" } });
+  const captures = plan.steps.filter((step) => step.actionType === "capture_information");
+  assert.equal(captures.length, 1);
+  assert.match(captures[0].inputs.informationRequested, /customer quotation request/i);
+  assert.match(captures[0].inputs.informationRequested, /customer information/i);
+
+  const task = plan.steps.find((step) => step.actionType === "create_task");
+  assert.ok(task);
+  assert.match(task.inputs.taskDetails, /Sales Executive/i);
+  assert.doesNotMatch(task.inputs.taskDetails, /calculate/i);
+
+  const calculation = plan.steps.find((step) => step.actionType === "generic_action" && /calculat/i.test(String(step.inputs.unresolvedRequest)));
+  assert.ok(calculation, "quotation calculation must remain explicitly unresolved");
+  const approval = plan.steps.find((step) => step.actionType === "request_approval");
+  assert.ok(approval);
+  assert.match(approval.inputs.decisionItem, /prepared quotation/i);
+  assert.doesNotMatch(approval.inputs.decisionItem, /^for the$/i);
+  assert.ok(plan.steps.findIndex((step) => step.id === calculation.id) < plan.steps.findIndex((step) => step.id === approval.id));
+  assert.ok(plan.planning.clarifications.some((item) => item.id === "unresolved-action" && item.blocking));
+});
