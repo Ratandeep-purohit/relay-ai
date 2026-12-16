@@ -69,7 +69,7 @@ function sameJson(left: unknown, right: unknown): boolean {
 }
 
 function matchesSnapshotStep(step: StepExecution, snapshot: ExecutionSnapshotStep): boolean {
-  return step.order === snapshot.order && step.stepName === snapshot.name && step.description === snapshot.description &&
+  return step.stepId === snapshot.id && step.order === snapshot.order && step.stepName === snapshot.name && step.description === snapshot.description &&
     step.actionType === snapshot.actionType && step.assignedRole === snapshot.assignedRole &&
     sameJson(step.inputSnapshot, snapshot.inputs) && step.expectedOutput === snapshot.expectedOutput && sameJson(step.dependsOn, snapshot.dependsOn) && step.condition === snapshot.condition;
 }

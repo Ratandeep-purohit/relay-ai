@@ -231,15 +231,8 @@ export function validateWorkflow(plan: WorkflowPlan): WorkflowValidation {
   });
   const dependencyResult = validateDependencyGraph(plan.steps);
   dependencyResult.errors.forEach((message) => errors.push({ field: "dependencies", message }));
-  const orderById = new Map(plan.steps.map((step) => [step.id, step.order]));
-  for (const step of plan.steps) {
-    for (const dependencyId of step.dependsOn ?? []) {
-      const dependencyOrder = orderById.get(dependencyId);
-      if (dependencyOrder !== undefined && dependencyOrder >= step.order) {
-        errors.push({ stepId: step.id, field: "dependencies", message: `Step “${step.name}” must be ordered after its dependency.` });
-      }
-    }
-  }
+  // `order` is the user's displayed sequence. Dependencies define execution
+  // order and may point to a step that appears later in that sequence.
   if (!(plan.settings.priority === "low" || plan.settings.priority === "normal" || plan.settings.priority === "high")) errors.push({ field: "settings", message: "Choose a valid workflow priority." });
   if (typeof plan.settings.approvalRequired !== "boolean") errors.push({ field: "settings", message: "Set whether future execution requires human approval." });
   if (!Number.isInteger(plan.settings.retryLimit) || plan.settings.retryLimit < 0 || plan.settings.retryLimit > 3) errors.push({ field: "settings", message: "Retry limit must be a whole number between 0 and 3." });

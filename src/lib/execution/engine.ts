@@ -79,18 +79,20 @@ export function createExecutionRun(
   const timestamp = options.timestamp ?? new Date().toISOString();
   const validation = effectiveValidation(workflow);
   const stepById = new Map(workflow.steps.map((step) => [step.id, step]));
-  const steps: StepExecution[] = eligibility.order.flatMap((stepId) => {
+  const steps: StepExecution[] = eligibility.order.flatMap((stepId, index) => {
     const source = stepById.get(stepId);
     const inputs = source ? jsonClone(source.inputs) : undefined;
     return source && inputs ? [{
-      stepId, order: source.order, stepName: source.name, description: source.description, actionType: source.actionType,
+      // Execution order is the resolved topological order. Keep the source
+      // workflow's own displayed ordering untouched.
+      stepId, order: index + 1, stepName: source.name, description: source.description, actionType: source.actionType,
       assignedRole: source.assignedRole, condition: source.condition, dependsOn: [...(source.dependsOn ?? [])], status: "queued", attemptCount: 0,
       automaticRetryCount: 0, manualRetryCount: 0, inputSnapshot: inputs, expectedOutput: source.expectedOutput,
       attempts: [], queuedAt: timestamp,
     }] : [];
   });
-  const snapshotSteps: ExecutionSnapshotStep[] = steps.map((step, index) => ({
-    id: step.stepId, order: index + 1, name: step.stepName, description: step.description ?? "", actionType: step.actionType,
+  const snapshotSteps: ExecutionSnapshotStep[] = steps.map((step) => ({
+    id: step.stepId, order: step.order ?? 0, name: step.stepName, description: step.description ?? "", actionType: step.actionType,
     assignedRole: step.assignedRole ?? "", inputs: step.inputSnapshot, expectedOutput: step.expectedOutput,
     dependsOn: [...step.dependsOn], ...(step.condition !== undefined ? { condition: step.condition } : {}),
   }));

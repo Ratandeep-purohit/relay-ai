@@ -91,7 +91,7 @@ function dependenciesInclude(stepsById: Map<string, WorkflowStep>, stepId: strin
 
 function approvalStepFor(step: WorkflowStep, steps: WorkflowStep[]): WorkflowStep | undefined {
   const stepsById = new Map(steps.map((candidate) => [candidate.id, candidate]));
-  return steps.find((candidate) => candidate.actionType === "request_approval" && candidate.order < step.order &&
+  return steps.find((candidate) => candidate.actionType === "request_approval" &&
     dependenciesInclude(stepsById, step.id, candidate.id));
 }
 

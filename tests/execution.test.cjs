@@ -52,6 +52,25 @@ test("dry-run preview is dependency ordered and explicitly describes simulation 
   assert.match(createExecutionRun(plan, { confirmed: false }).error, /Confirm/);
 });
 
+test("execution run and snapshot share canonical topological order without changing displayed workflow order", () => {
+  const plan = workflow([
+    step("a", 1, { dependsOn: ["b"] }),
+    step("b", 2),
+    step("independent-c", 3),
+    step("independent-d", 4),
+  ]);
+  const run = queued(plan);
+
+  assert.deepEqual(plan.steps.map((item) => [item.id, item.order]), [["a", 1], ["b", 2], ["independent-c", 3], ["independent-d", 4]]);
+  assert.deepEqual(run.steps.map((item) => [item.stepId, item.order]), [
+    ["b", 1], ["a", 2], ["independent-c", 3], ["independent-d", 4],
+  ]);
+  assert.deepEqual(run.executionSnapshot.steps.map((item) => [item.id, item.order]), [
+    ["b", 1], ["a", 2], ["independent-c", 3], ["independent-d", 4],
+  ]);
+  assert.equal(isWorkflow({ ...plan, executionRuns: [run] }), true);
+});
+
 test("every supported non-generic action has a deterministic local-only adapter", () => {
   assert.deepEqual(Object.keys(LOCAL_SIMULATION_ADAPTERS).sort(), ["assign_owner", "capture_information", "create_task", "extract_data", "request_approval", "schedule_follow_up", "send_notification", "update_record"].sort());
   const output = LOCAL_SIMULATION_ADAPTERS.create_task.simulate(step("one", 1));
@@ -224,6 +243,27 @@ test("manual retry requires confirmation, is bounded separately, preserves histo
   assert.ok(run.events.some((event) => event.type === "step_manual_retry"));
 });
 
+test("dependency-driven ordering preserves safe retry recovery of skipped dependents", () => {
+  const plan = workflow([
+    step("dependent", 1, { dependsOn: ["prerequisite"] }),
+    step("prerequisite", 2),
+  ], { settings: { priority: "normal", approvalRequired: false, retryLimit: 0 } });
+  const failing = { create_task: { simulate: () => ({ error: { message: "Temporary prerequisite failure", retryable: true } }) } };
+  let run = startExecutionRun(queued(plan));
+  assert.deepEqual(run.steps.map((item) => item.stepId), ["prerequisite", "dependent"]);
+  run = startNextStep(run);
+  run = completeRunningStep(run, { adapters: failing });
+  run = startNextStep(run);
+  assert.equal(run.steps.find((item) => item.stepId === "dependent").status, "skipped");
+
+  run = retryFailedStep(run, "prerequisite", { confirmed: true }).run;
+  run = completeRunningStep(run, { adapters: { create_task: { simulate: () => ({ output: "Recovered locally" }) } } });
+  assert.equal(run.steps.find((item) => item.stepId === "prerequisite").status, "succeeded");
+  assert.equal(run.steps.find((item) => item.stepId === "dependent").status, "queued");
+  run = startNextStep(run);
+  assert.equal(run.steps.find((item) => item.stepId === "dependent").status, "running");
+});
+
 test("manual retry rejects non-retryable errors, active concurrent attempts, and limits beyond three", () => {
   const nonRetryable = { create_task: { simulate: () => ({ error: { message: "Not retryable", retryable: false } }) } };
   let run = failedRetryableRun(workflow(), nonRetryable);
@@ -263,6 +303,21 @@ test("new execution snapshots and attempt references are checked, while legacy r
 
   const badFingerprint = { ...run, snapshotFingerprint: "exec-v1-invalid" };
   assert.equal(isWorkflow({ ...plan, executionRuns: [badFingerprint] }), false);
+  assert.equal(isWorkflow({ ...plan, executionRuns: [run] }), true, "valid snapshot identities remain accepted");
+
+  const mismatchedRunIdentity = {
+    ...run,
+    steps: run.steps.map((item, index) => index === 0 ? { ...item, stepId: "different-run-step" } : item),
+  };
+  assert.equal(isWorkflow({ ...plan, executionRuns: [mismatchedRunIdentity] }), false);
+  const mismatchedSnapshotIdentity = { ...run.executionSnapshot, steps: run.executionSnapshot.steps.map((item, index) => index === 0 ? { ...item, id: "different-snapshot-step" } : item) };
+  const mismatchedSnapshotRun = { ...run, executionSnapshot: mismatchedSnapshotIdentity, snapshotFingerprint: fingerprintExecutionSnapshot(mismatchedSnapshotIdentity) };
+  assert.equal(isWorkflow({ ...plan, executionRuns: [mismatchedSnapshotRun] }), false);
+  const duplicateSnapshotIdentity = { ...run.executionSnapshot, steps: [...run.executionSnapshot.steps, { ...run.executionSnapshot.steps[0], order: 2 }] };
+  const duplicateSnapshotRun = { ...run, executionSnapshot: duplicateSnapshotIdentity, snapshotFingerprint: fingerprintExecutionSnapshot(duplicateSnapshotIdentity) };
+  assert.equal(isWorkflow({ ...plan, executionRuns: [duplicateSnapshotRun] }), false);
+  const duplicateRunStepIdentity = { ...run, steps: [...run.steps, { ...run.steps[0], order: 2 }] };
+  assert.equal(isWorkflow({ ...plan, executionRuns: [duplicateRunStepIdentity] }), false);
   const changedSnapshot = { ...run.executionSnapshot, steps: [{ ...run.executionSnapshot.steps[0], dependsOn: ["missing"] }] };
   const badDependencySnapshot = { ...run, executionSnapshot: changedSnapshot, snapshotFingerprint: fingerprintExecutionSnapshot(changedSnapshot) };
   assert.equal(isWorkflow({ ...plan, executionRuns: [badDependencySnapshot] }), false);
