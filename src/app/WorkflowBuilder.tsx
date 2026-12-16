@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle, ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, CircleHelp,
   Copy, FilePlus2, FileText, LoaderCircle, Plus, Save, ShieldCheck, Trash2,
@@ -11,7 +11,7 @@ import {
   isKnownActionType, isValidInputKey, normalizeStepOrder, validateWorkflow,
   type WorkflowActionType, type WorkflowPlan, type WorkflowStep, type WorkflowValidationIssue,
 } from "@/lib/workflows";
-import { loadDrafts, persistDrafts, WorkflowStorageError } from "@/lib/workflow-storage";
+import { loadDrafts, persistDrafts, persistExecutionRuns, WorkflowStorageError } from "@/lib/workflow-storage";
 import { deleteWorkflowStep, resolveExecutionOrder } from "@/lib/dependencies";
 import { localPlanningEngine } from "@/lib/planning";
 import { invalidateChangedApprovalRequests, reconcileApprovalRequests } from "@/lib/approvals";
@@ -45,6 +45,23 @@ function inputValueText(value: unknown): string {
 
 function readInputValue(value: string): unknown {
   try { return JSON.parse(value) as unknown; } catch { return value; }
+}
+
+function draftContentForConflict(plan: WorkflowPlan): string {
+  return JSON.stringify(Object.fromEntries(Object.entries(plan).filter(([key]) => key !== "executionRuns" && key !== "updatedAt")));
+}
+
+function draftContentForDirtyCheck(plan: WorkflowPlan): string {
+  return JSON.stringify(Object.fromEntries(Object.entries(plan).filter(([key]) => key !== "updatedAt")));
+}
+
+function mergeExecutionRuns(saved: WorkflowPlan["executionRuns"], local: WorkflowPlan["executionRuns"]): WorkflowPlan["executionRuns"] {
+  const merged = new Map((saved ?? []).map((run) => [run.id, run]));
+  for (const run of local ?? []) {
+    const persisted = merged.get(run.id);
+    if (!persisted || run.updatedAt >= persisted.updatedAt) merged.set(run.id, run);
+  }
+  return [...merged.values()].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
 }
 
 interface InputEditorProps {
@@ -98,7 +115,13 @@ function issueFor(issues: WorkflowValidationIssue[], field: WorkflowValidationIs
   return issues.filter((issue) => issue.field === field && issue.stepId === stepId);
 }
 
-export default function WorkflowBuilder({ visible = true }: { visible?: boolean }) {
+interface FocusRunRequest { workflowId: string; runId: string; nonce: string }
+
+export default function WorkflowBuilder({ visible = true, focusRun, onFocusRunHandled }: {
+  visible?: boolean;
+  focusRun?: FocusRunRequest | null;
+  onFocusRunHandled?: () => void;
+}) {
   const [plan, setPlan] = useState<WorkflowPlan | null>(null);
   const [drafts, setDrafts] = useState<WorkflowPlan[]>([]);
   const [name, setName] = useState("");
@@ -111,6 +134,9 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
   const [canWriteStorage, setCanWriteStorage] = useState(false);
   const [isStorageReady, setIsStorageReady] = useState(false);
   const [showDrafts, setShowDrafts] = useState(false);
+  const [focusedRunId, setFocusedRunId] = useState("");
+  const [focusedRunToken, setFocusedRunToken] = useState("");
+  const handledFocusNonce = useRef("");
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -130,7 +156,7 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
   }) : null, [plan]);
   const confirmedAnswers = Object.fromEntries((plan?.planning?.confirmedInformation ?? []).map((item) => [item.questionId, item.answer]));
   const changedAnswerDrafts = JSON.stringify(answerDrafts) !== JSON.stringify(confirmedAnswers);
-  const isDirty = plan ? JSON.stringify(plan) !== savedSnapshot || changedAnswerDrafts : Boolean(name.trim() || instruction.trim() || Object.values(answerDrafts).some(Boolean));
+  const isDirty = plan ? !savedSnapshot || draftContentForDirtyCheck(plan) !== draftContentForDirtyCheck(JSON.parse(savedSnapshot) as WorkflowPlan) || changedAnswerDrafts : Boolean(name.trim() || instruction.trim() || Object.values(answerDrafts).some(Boolean));
   function updatePlan(updater: (current: WorkflowPlan) => WorkflowPlan) {
     setPlan((current) => {
       if (!current) return current;
@@ -243,7 +269,7 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
     }
     const existing = latest.drafts.find((draft) => draft.id === plan.id);
     const baseline = savedSnapshot ? JSON.parse(savedSnapshot) as WorkflowPlan : null;
-    if (existing && (!baseline || JSON.stringify(existing) !== savedSnapshot)) {
+    if (existing && (!baseline || draftContentForConflict(existing) !== draftContentForConflict(baseline))) {
       setStorageError("A saved workflow with this ID changed since it was loaded. Reload it before saving to avoid overwriting newer edits.");
       return;
     }
@@ -251,7 +277,10 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
       setStorageError("This workflow was removed from saved drafts while you were editing. Save a duplicate with a new ID to keep your changes.");
       return;
     }
-    const updated = { ...plan, status: "draft" as const, updatedAt: new Date().toISOString() };
+    const updated = {
+      ...plan, executionRuns: mergeExecutionRuns(existing?.executionRuns, plan.executionRuns),
+      status: "draft" as const, updatedAt: new Date().toISOString(),
+    };
     const next = existing ? latest.drafts.map((draft) => draft.id === updated.id ? updated : draft) : [updated, ...latest.drafts];
     if (commitDrafts(next, "Workflow draft saved locally.")) {
       setPlan(updated);
@@ -270,6 +299,8 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
     setSavedSnapshot(JSON.stringify(draft));
     setPlannerState("ready");
     setShowDrafts(false);
+    setFocusedRunId("");
+    setFocusedRunToken("");
     setMessage(`Loaded “${draft.name}”.`);
   }
 
@@ -284,6 +315,8 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
     setSavedSnapshot(null);
     setPlannerState("ready");
     setShowDrafts(false);
+    setFocusedRunId("");
+    setFocusedRunToken("");
     setMessage("Duplicate created as a new unsaved draft. Save it to add it to the list.");
   }
 
@@ -304,16 +337,70 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
     if (commitDrafts(latest.drafts.filter((item) => item.id !== draft.id), `Deleted “${draft.name}”.`)) {
       if (plan?.id === draft.id) {
         setPlan(null); setName(""); setInstruction(""); setAnswerDrafts({}); setSavedSnapshot(null); setPlannerState("idle");
+        setFocusedRunId(""); setFocusedRunToken("");
       }
     }
   }
 
   function startNew() {
     if (!confirmDiscard("starting a new workflow")) return;
-    setPlan(null); setName(""); setInstruction(""); setAnswerDrafts({}); setSavedSnapshot(null); setPlannerState("idle"); setMessage(""); setShowDrafts(false);
+    setPlan(null); setName(""); setInstruction(""); setAnswerDrafts({}); setSavedSnapshot(null); setPlannerState("idle"); setMessage(""); setShowDrafts(false); setFocusedRunId(""); setFocusedRunToken("");
   }
 
   const inputErrors = (step: WorkflowStep) => validation?.errors.filter((issue) => issue.stepId === step.id && issue.inputKey !== undefined) ?? [];
+
+  function changeExecutionRuns(executionRuns: NonNullable<WorkflowPlan["executionRuns"]>) {
+    updatePlan((current) => ({ ...current, executionRuns }));
+    if (!plan) return;
+    try {
+      const saved = persistExecutionRuns(plan.id, executionRuns);
+      if (!saved) return;
+      setPlan((current) => current?.id === saved.id ? { ...current, executionRuns: saved.executionRuns, updatedAt: saved.updatedAt } : current);
+      setDrafts((current) => current.map((draft) => draft.id === saved.id ? saved : draft));
+      setSavedSnapshot((current) => {
+        if (!current) return current;
+        try {
+          const baseline = JSON.parse(current) as WorkflowPlan;
+          return baseline.id === saved.id ? JSON.stringify({ ...baseline, executionRuns: saved.executionRuns, updatedAt: saved.updatedAt }) : current;
+        } catch {
+          return current;
+        }
+      });
+    } catch (error) {
+      setStorageError(error instanceof WorkflowStorageError ? error.message : "Execution history could not be saved locally.");
+    }
+  }
+
+  useEffect(() => {
+    if (!visible || !isStorageReady || !focusRun || handledFocusNonce.current === focusRun.nonce) return;
+    const timer = window.setTimeout(() => {
+      if (handledFocusNonce.current === focusRun.nonce) return;
+      handledFocusNonce.current = focusRun.nonce;
+      const target = drafts.find((draft) => draft.id === focusRun.workflowId && draft.executionRuns?.some((run) => run.id === focusRun.runId));
+      if (!target) {
+        setMessage("That saved execution run is no longer available in this browser.");
+        onFocusRunHandled?.();
+        return;
+      }
+      if (isDirty && !window.confirm("Discard unsaved changes before opening a saved execution run?")) {
+        onFocusRunHandled?.();
+        return;
+      }
+      const recovered = reconcileApprovalRequests(target);
+      setPlan(recovered);
+      setName(recovered.name);
+      setInstruction(recovered.instruction);
+      setAnswerDrafts(Object.fromEntries((recovered.planning?.confirmedInformation ?? []).map((item) => [item.questionId, item.answer])));
+      setSavedSnapshot(JSON.stringify(target));
+      setPlannerState("ready");
+      setShowDrafts(false);
+      setFocusedRunId(focusRun.runId);
+      setFocusedRunToken(focusRun.nonce);
+      setMessage(`Opened saved run from “${target.name}”. Use the existing local simulation controls to inspect or recover it.`);
+      onFocusRunHandled?.();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [visible, isStorageReady, focusRun, drafts, isDirty, onFocusRunHandled]);
 
   return <div className={visible ? "mx-auto max-w-[1440px] space-y-5 px-5 py-6 sm:px-8 lg:px-10" : "hidden"}>
     <div className="flex flex-wrap items-end justify-between gap-4">
@@ -375,7 +462,7 @@ export default function WorkflowBuilder({ visible = true }: { visible?: boolean 
         {plan && <BusinessPolicyEditor policies={plan.businessPolicies ?? []} onChange={(businessPolicies) => updatePlan((current) => ({ ...current, businessPolicies }))} />}
 
         {plan && policyValidation && <WorkflowApprovalPanel workflow={plan} validation={policyValidation} onRequestsChange={(approvalRequests) => updatePlan((current) => ({ ...current, approvalRequests }))} />}
-        {plan && <WorkflowExecutionPanel workflow={plan} onChange={(executionRuns) => updatePlan((current) => ({ ...current, executionRuns }))} />}
+        {plan && <WorkflowExecutionPanel key={focusedRunToken || plan.id} workflow={plan} focusRunId={focusedRunId} onChange={changeExecutionRuns} />}
 
         {plan && policyValidation && <WorkflowValidationPanel workflow={plan} result={policyValidation} />}
 

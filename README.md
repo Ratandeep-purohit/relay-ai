@@ -118,6 +118,10 @@ Retryable local failures can be explicitly retried by a user. Automatic retries 
 
 Run `npm test` for planner, validation, approval, and execution-engine tests.
 
+### Phase 6: local execution monitoring
+
+The Monitoring section reads valid, unique execution runs from the existing `relay-ai.workflow-drafts.v1` browser storage. It derives outcome and retry counts, daily or weekly trends, workflow performance, a filterable history, event timelines, and recovery eligibility from saved run records. Run state changes for an already-saved workflow are persisted as run history without writing unrelated unsaved workflow edits. Success rate is completed runs divided by all terminal runs; queued and running runs are excluded. Durations require valid nonnegative creation and completion timestamps. Invalid and duplicate run records are excluded from calculations, and legacy runs are shown without invented events or snapshots. No sample activity or external telemetry is generated.
+
 ## Repository structure
 
 ```text
@@ -160,7 +164,7 @@ tests/
 
 ## Development status
 
-This repository is actively being built. Interfaces and sample dashboard metrics may change as the workflow engine and backend are implemented.
+This repository is actively being built. Monitoring metrics come from valid saved local execution records; no sample execution history is generated.
 
 ## License
 

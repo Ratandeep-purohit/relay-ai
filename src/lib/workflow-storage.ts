@@ -1,6 +1,9 @@
 import { isWorkflow, WORKFLOW_STORAGE_KEY, type WorkflowPlan } from "@/lib/workflows";
+import { isValidExecutionRun } from "@/lib/execution/guards";
+import type { ExecutionRun } from "@/lib/execution/types";
 
 type StoragePort = Pick<Storage, "getItem" | "setItem">;
+export const WORKFLOW_DRAFTS_UPDATED_EVENT = "relay-ai:workflow-drafts-updated";
 
 function validDraftEntries(entries: unknown[]): { drafts: WorkflowPlan[]; preservedEntries: unknown[] } {
   const drafts: WorkflowPlan[] = [];
@@ -97,7 +100,32 @@ export function persistDrafts(drafts: WorkflowPlan[], storage?: StoragePort): vo
 
   try {
     target.setItem(WORKFLOW_STORAGE_KEY, JSON.stringify([...drafts, ...invalidEntries]));
+    if (typeof window !== "undefined") window.dispatchEvent(new Event(WORKFLOW_DRAFTS_UPDATED_EVENT));
   } catch {
     throw new WorkflowStorageError("Browser storage could not save the draft. Check available storage and try again.");
   }
+}
+
+/** Persist run history for an already-saved draft without writing its other fields. */
+export function persistExecutionRuns(
+  workflowId: string,
+  executionRuns: ExecutionRun[],
+  options: { timestamp?: string; storage?: StoragePort } = {},
+): WorkflowPlan | null {
+  const result = loadDrafts(options.storage);
+  if (!result.canWrite) throw new WorkflowStorageError(result.issue ?? "Saved workflows cannot be updated safely.");
+  if (executionRuns.some((run) => !isValidExecutionRun(run) || run.workflowId !== workflowId) || new Set(executionRuns.map((run) => run.id)).size !== executionRuns.length) {
+    throw new WorkflowStorageError("Execution history failed local integrity checks. No changes were saved.");
+  }
+  const existing = result.drafts.find((draft) => draft.id === workflowId);
+  if (!existing) return null;
+  const mergedRuns = new Map((existing.executionRuns ?? []).map((run) => [run.id, run]));
+  for (const run of executionRuns) {
+    const current = mergedRuns.get(run.id);
+    if (!current || run.updatedAt >= current.updatedAt) mergedRuns.set(run.id, run);
+  }
+  const mergedExecutionRuns = [...mergedRuns.values()].sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+  const updated: WorkflowPlan = { ...existing, executionRuns: mergedExecutionRuns, updatedAt: options.timestamp ?? new Date().toISOString() };
+  persistDrafts(result.drafts.map((draft) => draft.id === workflowId ? updated : draft), options.storage);
+  return updated;
 }

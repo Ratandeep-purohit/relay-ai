@@ -6,12 +6,16 @@ import {
   LayoutDashboard, ListChecks, Menu, Search, Settings2, ShieldCheck, Workflow, X,
 } from "lucide-react";
 import WorkflowBuilder from "./WorkflowBuilder";
+import ExecutionMonitoring from "./ExecutionMonitoring";
+import { createId } from "@/lib/workflows";
 
-type AppSection = "Overview" | "Workflows" | "Tasks" | "Approvals" | "Activity" | "Settings";
+type AppSection = "Overview" | "Workflows" | "Monitoring" | "Tasks" | "Approvals" | "Activity" | "Settings";
+interface FocusRunRequest { workflowId: string; runId: string; nonce: string }
 
 const navigation = [
   { label: "Overview", icon: LayoutDashboard },
   { label: "Workflows", icon: Workflow },
+  { label: "Monitoring", icon: Activity },
   { label: "Tasks", icon: ListChecks },
   { label: "Approvals", icon: ShieldCheck },
   { label: "Activity", icon: Activity },
@@ -23,16 +27,16 @@ const lifecycle = [
   { label: "Plan", detail: "Prepare an editable sequence", icon: GitBranch },
   { label: "Validate", detail: "Check required structure", icon: FileCheck2 },
   { label: "Approve", detail: "Human review (planned)", icon: ShieldCheck },
-  { label: "Execute", detail: "Run actions (planned)", icon: CheckCircle2 },
-  { label: "Monitor", detail: "Review outcomes (planned)", icon: Activity },
+  { label: "Execute", detail: "Run local simulation only", icon: CheckCircle2 },
+  { label: "Monitor", detail: "Review saved run outcomes", icon: Activity },
 ];
 
-function ComingSoon({ section, onOpenWorkflows }: { section: Exclude<AppSection, "Overview" | "Workflows">; onOpenWorkflows: () => void }) {
+function ComingSoon({ section, onOpenWorkflows }: { section: Exclude<AppSection, "Overview" | "Workflows" | "Monitoring">; onOpenWorkflows: () => void }) {
   const Icon = navigation.find((item) => item.label === section)?.icon ?? CircleHelp;
-  const details: Record<Exclude<AppSection, "Overview" | "Workflows">, string> = {
+  const details: Record<Exclude<AppSection, "Overview" | "Workflows" | "Monitoring">, string> = {
     Tasks: "Task assignment and task tracking will be available when workflow execution is connected.",
     Approvals: "Human approval handling is planned. No approval requests can be reviewed in this prototype.",
-    Activity: "Execution history is not connected. This section will show real workflow events when available.",
+    Activity: "A general workspace activity feed is not available. Saved execution records are shown in Monitoring.",
     Settings: "Workspace and account settings are not configured in this local prototype.",
   };
   return <div className="mx-auto max-w-[1100px] px-5 py-8 sm:px-8 lg:px-10"><div className="rounded-md border border-[#dfe5e8] bg-white p-6 sm:p-8"><div className="flex h-9 w-9 items-center justify-center rounded bg-[#eef3f5] text-[#496575]"><Icon size={18} /></div><p className="mt-5 text-[9px] font-semibold uppercase tracking-[0.13em] text-[#84919a]">Workspace</p><h1 className="mt-1.5 text-[24px] font-semibold tracking-[-0.04em] text-[#1d2b34]">{section}</h1><p className="mt-2 max-w-xl text-[12px] leading-5 text-[#78858d]">{details[section]}</p><span className="mt-5 inline-flex rounded border border-[#e5e9eb] bg-[#fafbfb] px-2 py-1 text-[9px] font-medium text-[#7d8b92]">Coming soon</span><div className="mt-6"><button onClick={onOpenWorkflows} className="inline-flex h-8 items-center gap-2 rounded bg-[#203d4e] px-3 text-[10px] font-semibold text-white hover:bg-[#294d61]"><Workflow size={13} /> Go to workflow builder</button></div></div></div>;
@@ -41,10 +45,16 @@ function ComingSoon({ section, onOpenWorkflows }: { section: Exclude<AppSection,
 export default function Home() {
   const [section, setSection] = useState<AppSection>("Workflows");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [focusRun, setFocusRun] = useState<FocusRunRequest | null>(null);
 
   function navigateTo(next: AppSection) {
     setSection(next);
     setMobileMenuOpen(false);
+  }
+
+  function openRunInBuilder(workflowId: string, runId: string) {
+    setFocusRun({ workflowId, runId, nonce: createId() });
+    navigateTo("Workflows");
   }
 
   const navigationList = <nav aria-label="Workspace navigation" className="space-y-1">{navigation.map((item) => {
@@ -59,9 +69,10 @@ export default function Home() {
       {mobileMenuOpen && <div className="absolute left-0 right-0 top-full border-b border-[#e7e9eb] bg-white p-3 shadow-md lg:hidden"><p className="mb-2 px-2 text-[9px] font-semibold uppercase tracking-[0.13em] text-[#9aa3a9]">Workspace navigation</p>{navigationList}</div>}
     </header>
 
-      <div className={section === "Overview" ? "block" : "hidden"}><div className="mx-auto max-w-[1100px] space-y-5 px-5 py-7 sm:px-8 lg:px-10"><div><p className="text-[10px] font-semibold uppercase tracking-[0.13em] text-[#84919a]">From Instructions to Execution</p><h1 className="mt-1.5 text-[25px] font-semibold tracking-[-0.04em] text-[#1d2b34]">Overview</h1><p className="mt-1 text-[12px] text-[#78858d]">Build and review structured workflow drafts in a local prototype.</p></div><section className="flex flex-wrap items-center justify-between gap-4 rounded-md border border-[#dfe5e8] bg-white p-4 sm:p-5"><div><h2 className="text-[12px] font-semibold text-[#34434b]">Workflow design is available</h2><p className="mt-1 text-[10px] text-[#87939b]">Create deterministic example plans and save them in this browser.</p></div><button onClick={() => navigateTo("Workflows")} className="inline-flex h-8 items-center gap-2 rounded bg-[#203d4e] px-3 text-[10px] font-semibold text-white hover:bg-[#294d61]"><Workflow size={13} /> Open workflow builder</button></section><section><h2 className="mb-2 text-[11px] font-semibold text-[#35444d]">Workflow lifecycle</h2><div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{lifecycle.map((stage, index) => <div key={stage.label} className="flex items-center gap-3 rounded-md border border-[#e5e9eb] bg-white p-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-[#eff3f5] text-[#496575]"><stage.icon size={14} /></span><div><p className="text-[10px] font-semibold text-[#35444d]">{String(index + 1).padStart(2, "0")} · {stage.label}</p><p className="mt-0.5 text-[9px] text-[#89959c]">{stage.detail}</p></div></div>)}</div></section><p className="flex items-center gap-2 border-t border-[#e6eaec] pt-3 text-[9px] text-[#98a2a8]"><CircleHelp size={12} /> Prototype only · No execution, approvals, or monitoring are connected.</p></div></div>
-      <WorkflowBuilder visible={section === "Workflows"} />
-      {section !== "Overview" && section !== "Workflows" && <ComingSoon section={section} onOpenWorkflows={() => navigateTo("Workflows")} />}
+      <div className={section === "Overview" ? "block" : "hidden"}><div className="mx-auto max-w-[1100px] space-y-5 px-5 py-7 sm:px-8 lg:px-10"><div><p className="text-[10px] font-semibold uppercase tracking-[0.13em] text-[#84919a]">From Instructions to Execution</p><h1 className="mt-1.5 text-[25px] font-semibold tracking-[-0.04em] text-[#1d2b34]">Overview</h1><p className="mt-1 text-[12px] text-[#78858d]">Build and review structured workflow drafts in a local prototype.</p></div><section className="flex flex-wrap items-center justify-between gap-4 rounded-md border border-[#dfe5e8] bg-white p-4 sm:p-5"><div><h2 className="text-[12px] font-semibold text-[#34434b]">Workflow design is available</h2><p className="mt-1 text-[10px] text-[#87939b]">Create deterministic example plans and save them in this browser.</p></div><button onClick={() => navigateTo("Workflows")} className="inline-flex h-8 items-center gap-2 rounded bg-[#203d4e] px-3 text-[10px] font-semibold text-white hover:bg-[#294d61]"><Workflow size={13} /> Open workflow builder</button></section><section><h2 className="mb-2 text-[11px] font-semibold text-[#35444d]">Workflow lifecycle</h2><div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{lifecycle.map((stage, index) => <div key={stage.label} className="flex items-center gap-3 rounded-md border border-[#e5e9eb] bg-white p-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-[#eff3f5] text-[#496575]"><stage.icon size={14} /></span><div><p className="text-[10px] font-semibold text-[#35444d]">{String(index + 1).padStart(2, "0")} · {stage.label}</p><p className="mt-0.5 text-[9px] text-[#89959c]">{stage.detail}</p></div></div>)}</div></section><p className="flex items-center gap-2 border-t border-[#e6eaec] pt-3 text-[9px] text-[#98a2a8]"><CircleHelp size={12} /> Local prototype · Simulations have no external effects; monitoring uses saved local runs.</p></div></div>
+      <WorkflowBuilder visible={section === "Workflows"} focusRun={focusRun} onFocusRunHandled={() => setFocusRun(null)} />
+      {section === "Monitoring" && <ExecutionMonitoring onOpenRun={openRunInBuilder} />}
+      {section !== "Overview" && section !== "Workflows" && section !== "Monitoring" && <ComingSoon section={section} onOpenWorkflows={() => navigateTo("Workflows")} />}
     </section>
   </div></main>;
 }

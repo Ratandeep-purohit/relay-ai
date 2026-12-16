@@ -14,13 +14,14 @@ const statusLabel: Record<ExecutionRun["status"], string> = {
   failed: "Failed", cancelled: "Cancelled", blocked: "Blocked",
 };
 
-export default function WorkflowExecutionPanel({ workflow, onChange }: {
+export default function WorkflowExecutionPanel({ workflow, onChange, focusRunId }: {
   workflow: WorkflowPlan;
   onChange: (runs: ExecutionRun[]) => void;
+  focusRunId?: string;
 }) {
   const runs = workflow.executionRuns ?? [];
   const [confirmPreview, setConfirmPreview] = useState(false);
-  const [selectedRunId, setSelectedRunId] = useState(runs[0]?.id ?? "");
+  const [selectedRunId, setSelectedRunId] = useState(focusRunId ?? runs[0]?.id ?? "");
   const eligibility = useMemo(() => checkExecutionEligibility(workflow), [workflow]);
   const preview = useMemo(() => createDryRunPreview(workflow), [workflow]);
   const selectedRun = runs.find((run) => run.id === selectedRunId) ?? runs[0];
