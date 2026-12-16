@@ -53,7 +53,9 @@ def test_workflow_crud_and_optimistic_versioning(tmp_path):
         assert conflict.status_code == 409
         assert client.get("/api/v1/workflows").json()[0]["version"] == 2
 
-        assert client.delete("/api/v1/workflows/workflow-1").status_code == 204
+        deleted = client.delete("/api/v1/workflows/workflow-1")
+        assert deleted.status_code == 204
+        assert deleted.content == b""
         assert client.get("/api/v1/workflows/workflow-1").status_code == 404
 
 
