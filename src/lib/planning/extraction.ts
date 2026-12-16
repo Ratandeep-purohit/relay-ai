@@ -30,8 +30,8 @@ interface ActionRule {
 }
 
 const actionRules: ActionRule[] = [
-  { actionType: "capture_information", pattern: /\\b(receiv\\w*)\\s+(?:(?:a|an|the)\\s+)?(?:(?:customer|client|vendor|quotation|quote|purchase)\\s+)*(?:request|details|information|requirements?)\\b/i },
-  { actionType: "extract_data", pattern: /\\b(validat\\w*)\\b/i },
+  { actionType: "capture_information", pattern: /\b(receiv\w*)\s+(?:(?:a|an|the)\s+)?(?:(?:customer|client|vendor|quotation|quote|purchase)\s+)*(?:request|details|information|requirements?)\b/i },
+  { actionType: "extract_data", pattern: /\b(validat\w*)\b/i },
   { actionType: "capture_information", pattern: /\b(captur(?:e|es|ed|ing)|collect(?:s|ed|ing)?|gather(?:s|ed|ing)?|obtain(?:s|ed|ing)?)\b|\brecord(?:s|ed|ing)?\s+(?:(?:the|a|an|their|customer|employee|vendor|quotation|order)\s+)*(?:details|requirements|information|request|response|result|notes|preferences|contact data)\b/i },
   { actionType: "schedule_follow_up", pattern: /\b(schedul\w*|arrang\w*|book\w*|plan\w*)\b(?=.{0,100}\b(follow[- ]?up|check[- ]?in|call|meeting|reminder)\b)|\bfollow[- ]?up\b/i },
   { actionType: "create_task", pattern: /\b(creat(?:e|es|ed|ing)|open(?:s|ed|ing)?|rais(?:e|es|ed|ing)|log(?:s|ged|ging))\s+(?:(?:a|an|the)\s+)?(?:(?:sales|support|follow[- ]up|onboarding)\s+)?(tasks?|tickets?|cases?|work items?)\b/i },
@@ -42,7 +42,7 @@ const actionRules: ActionRule[] = [
   { actionType: "update_record", pattern: /\b(updat\w*|chang\w*|modif\w*|edit\w*)\b(?=.{0,100}\b(record|profile|order|account|details|crm)\b)/i },
 ];
 
-const actionStarts = "captur\\w*|collect\\w*|gather\\w*|obtain\\w*|receiv\\w*|validat\\w*|calculat\\w*|comput\\w*|estimat\\w*|prepar\\w*|draft\\w*|generat\\w*|record\\w*|extract\\w*|understand\\w*|classif\\w*|categor\\w*|analys\\w*|analyz\\w*|review\\w*|check\\w*|verif\\w*|creat\\w*|open\\w*|rais\\w*|log\\w*|assign\\w*|rout\\w*|allocat\\w*|delegat\\w*|request\\w*|ask\\w*|get\\w*|seek\\w*|secur\\w*|notif\\w*|inform\\w*|send\\w*|schedul\\w*|arrang\\w*|book\\w*|plan\\w*|updat\\w*|chang\\w*|modif\\w*|edit\\w*|ship\\w*|deliver\\w*|refund\\w*|cancel\\w*|delet\\w*|pay\\w*|purchas\\w*|print\\w*|sign\\w*|export\\w*|transfer\\w*|archiv\\w*";
+const actionStarts = "captur\w*|collect\w*|gather\w*|obtain\w*|receiv\w*|validat\w*|calculat\w*|comput\w*|estimat\w*|prepar\w*|draft\w*|generat\w*|record\w*|extract\w*|understand\w*|classif\w*|categor\w*|analys\w*|analyz\w*|review\w*|check\w*|verif\w*|creat\w*|open\w*|rais\w*|log\w*|assign\w*|rout\w*|allocat\w*|delegat\w*|request\w*|ask\w*|get\w*|seek\w*|secur\w*|notif\w*|inform\w*|send\w*|schedul\w*|arrang\w*|book\w*|plan\w*|updat\w*|chang\w*|modif\w*|edit\w*|ship\w*|deliver\w*|refund\w*|cancel\w*|delet\w*|pay\w*|purchas\w*|print\w*|sign\w*|export\w*|transfer\w*|archiv\w*";
 const splitActions = new RegExp(`[.;,\\n]+|\\bthen\\b|\\bbut\\s+(?=(?:${actionStarts})\\b)|\\band\\s+(?=(?:${actionStarts})\\b)`, "gi");
 
 const entityRules: Array<{ type: string; label: string; pattern: RegExp }> = [
@@ -70,8 +70,8 @@ const roleRules: Array<{ label: string; team: boolean; pattern: RegExp }> = [
 ];
 
 const unsupportedRules: Array<{ label: string; pattern: RegExp }> = [
-  { label: "quotation calculation", pattern: /\\b(calculat\\w*|comput\\w*|estimat\\w*)\\b(?=.{0,100}\\b(amount|total|price|cost|value|quotation|quote|estimate)\\b)/i },
-  { label: "quotation preparation", pattern: /\\b(prepar\\w*|draft\\w*|generat\\w*)\\s+(?:(?:a|an|the)\\s+)?(?:customer\\s+)?(?:quotation|quote|estimate|sales proposal)\\b/i },
+  { label: "quotation calculation", pattern: /\b(calculat\w*|comput\w*|estimat\w*)\b(?=.{0,100}\b(amount|total|price|cost|value|quotation|quote|estimate)\b)/i },
+  { label: "quotation preparation", pattern: /\b(prepar\w*|draft\w*|generat\w*)\s+(?:(?:a|an|the)\s+)?(?:customer\s+)?(?:quotation|quote|estimate|sales proposal)\b/i },
   { label: "shipping or delivery", pattern: /\b(ship(?:s|ped|ping)?|deliver(?:s|ed|ing)?|dispatch(?:es|ed|ing)?)\s+(?:the|a|an|to|out)\b/i },
   { label: "refund", pattern: /\b(refund|reimburse)\s+(?:the|a|an|customer|vendor|order)\b/i },
   { label: "payment or purchase", pattern: /\bpay\s+(?:for|the|an invoice|an order|a deposit|the fee)\b|\b(?:purchase|buy)\s+(?:the|a|an)\s+(?:item|product|order|service)\b/i },
