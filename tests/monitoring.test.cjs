@@ -132,6 +132,7 @@ test("retry analytics expose automatic counts, recovery eligibility, and skipped
   assert.equal(metrics.runsRequiringRecovery, 1);
   assert.equal(metrics.retryableFailedSteps, 1);
   assert.equal(metrics.manuallyRetryableSteps, 1);
+  assert.equal(metrics.exhaustedRetrySteps, 0, "using the automatic retry allowance must not exhaust manual recovery");
   assert.equal(getRunRecoverySteps(run)[0].eligible, true);
   let manuallyRetried = retryFailedStep(run, run.steps[0].stepId, { confirmed: true }).run;
   manuallyRetried = completeRunningStep(manuallyRetried, { adapters: { create_task: { simulate: () => ({ error: { message: "Still retryable", retryable: true } }) } } });
