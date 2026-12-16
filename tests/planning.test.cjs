@@ -441,6 +441,24 @@ test("preserves quotation workflow action coverage and flags unsupported calcula
 });
 
 
+test("parses customer support receipt, review, and request recording without inventing a follow-up schedule", () => {
+  const instruction = "Receive a customer support request, review the customer information, and record the support request for follow-up.";
+  const actions = identifyActions(instruction);
+  assert.deepEqual(actions.map((action) => action.actionType), [
+    "capture_information", "extract_data", "capture_information",
+  ]);
+  assert.ok(actions[0].target.toLowerCase().includes("customer support request"));
+  assert.ok(actions[1].target.toLowerCase().includes("customer information"));
+  assert.ok(actions[2].target.toLowerCase().includes("support request"));
+  assert.ok(!actions.some((action) => action.actionType === "schedule_follow_up"));
+
+  const plan = localPlanningEngine.plan({ instruction });
+  assert.deepEqual(plan.steps.map((step) => step.actionType), [
+    "capture_information", "extract_data", "capture_information",
+  ]);
+  assert.equal(plan.steps.length, 3);
+});
+
 test("parses customer quotation workflow without duplicate capture or truncated task and approval targets", () => {
   const instruction = "Receive a customer quotation request, capture the customer information, extract and organize customer details, create a task for the Sales Executive to calculate the quotation amount, assign the task to the Sales Executive, and request approval for the prepared quotation before customer communication.";
   const plan = localPlanningEngine.plan({ instruction, answers: { "responsible-roles": "Sales Executive" } });
