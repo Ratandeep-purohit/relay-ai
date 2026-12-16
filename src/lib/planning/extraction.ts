@@ -88,6 +88,7 @@ function subjectAfter(clause: string, match: RegExpExecArray): string {
   let nextAction: RegExpExecArray | null = null;
   for (const candidate of remainder.matchAll(nextActionPattern)) {
     // “prepared quotation” is a noun phrase, not a second preparation action.
+    if (/^information$/i.test(candidate[0])) continue;
     if (/^prepar\w*$/i.test(candidate[0]) && /^\s+(?:(?:a|an|the)\s+)?(?:customer\s+)?(?:quotation|quote|estimate|sales proposal)\b/i.test(remainder.slice(candidate.index! + candidate[0].length))) continue;
     nextAction = candidate as RegExpExecArray;
     break;
@@ -116,7 +117,7 @@ function extractSupportedActions(text: string, source: ActionIntent["source"]): 
     if (!match) continue;
     if (isNegated(clause, match.match.index)) continue;
     const phrase = cleanPhrase(clause.slice(match.match.index));
-    const target = subjectAfter(clause, match.match) || cleanPhrase(phrase.replace(/^(capture|collect|gather|obtain|record|extract|understand|classify|categorize|analyse|analyze|review|check|verify|create|open|raise|log|assign|route|allocate|delegate|request|get|seek|secure|notify|inform|send|schedule|arrange|book|plan|update|change|modify|edit)\b/i, ""));
+    const target = subjectAfter(clause, match.match) || cleanPhrase(phrase.replace(/^(receive|capture|collect|gather|obtain|record|extract|understand|classify|categorize|analyse|analyze|review|check|verify|create|open|raise|log|assign|route|allocate|delegate|request|get|seek|secure|notify|inform|send|schedule|arrange|book|plan|update|change|modify|edit)\b/i, ""));
     const rolePrefix = clause.slice(0, match.match.index);
     const roleBeforeMatches = roleRules.filter((rule) => rule.pattern.test(rolePrefix))
       .filter((rule) => !roleRules.some((other) => other.label !== rule.label && other.label.toLowerCase().includes(rule.label.toLowerCase()) && other.pattern.test(rolePrefix)));
