@@ -30,10 +30,10 @@ interface ActionRule {
 }
 
 const actionRules: ActionRule[] = [
-  { actionType: "capture_information", pattern: /\b(receiv\w*)\s+(?:(?:a|an|the)\s+)?(?:(?:customer|client|vendor|quotation|quote|purchase)\s+)*(?:request|details|information|requirements?)\b/i },
+  { actionType: "capture_information", pattern: /\b(receiv\w*)\s+(?:(?:a|an|the)\s+)?(?:(?:customer|client|vendor|support|quotation|quote|purchase)\s+)*(?:request|details|information|requirements?)\b/i },
   { actionType: "extract_data", pattern: /\b(validat\w*)\b/i },
-  { actionType: "capture_information", pattern: /\b(captur(?:e|es|ed|ing)|collect(?:s|ed|ing)?|gather(?:s|ed|ing)?|obtain(?:s|ed|ing)?)\b|\brecord(?:s|ed|ing)?\s+(?:(?:the|a|an|their|customer|employee|vendor|quotation|order)\s+)*(?:details|requirements|information|request|response|result|notes|preferences|contact data)\b/i },
-  { actionType: "schedule_follow_up", pattern: /\b(schedul\w*|arrang\w*|book\w*|plan\w*)\b(?=.{0,100}\b(follow[- ]?up|check[- ]?in|call|meeting|reminder)\b)|\bfollow[- ]?up\b/i },
+  { actionType: "capture_information", pattern: /\b(captur(?:e|es|ed|ing)|collect(?:s|ed|ing)?|gather(?:s|ed|ing)?|obtain(?:s|ed|ing)?)\b|\brecord(?:s|ed|ing)?\s+(?:(?:the|a|an|their|customer|employee|vendor|support|quotation|order)\s+)*(?:details|requirements|information|request|response|result|notes|preferences|contact data)\b/i },
+  { actionType: "schedule_follow_up", pattern: /\b(schedul\w*|arrang\w*|book\w*|plan\w*)\b(?=.{0,100}\b(follow[- ]?up|check[- ]?in|call|meeting|reminder)\b)/i },
   { actionType: "create_task", pattern: /\b(creat(?:e|es|ed|ing)|open(?:s|ed|ing)?|rais(?:e|es|ed|ing)|log(?:s|ged|ging))\s+(?:(?:a|an|the)\s+)?(?:(?:sales|support|follow[- ]up|onboarding)\s+)?(tasks?|tickets?|cases?|work items?)\b/i },
   { actionType: "extract_data", pattern: /\b(extract\w*|understand\w*|classif\w*|categor\w*|analys\w*|analyz\w*|review\w*|check(?:s|ed|ing)?|verif\w*)\b/i },
   { actionType: "assign_owner", pattern: /\b(assign\w*|rout\w*|allocat\w*|delegat\w*)\b/i },
