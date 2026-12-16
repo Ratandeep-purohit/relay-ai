@@ -12,6 +12,7 @@ import {
   type WorkflowActionType, type WorkflowPlan, type WorkflowStep, type WorkflowValidationIssue,
 } from "@/lib/workflows";
 import { loadDrafts, persistDrafts, persistExecutionRuns, WorkflowStorageError } from "@/lib/workflow-storage";
+import { deleteWorkflow as deleteRemoteWorkflow, loadWorkspace, saveExecutionRuns, saveWorkflow as saveRemoteWorkflow } from "@/lib/api";
 import { deleteWorkflowStep, resolveExecutionOrder } from "@/lib/dependencies";
 import { localPlanningEngine } from "@/lib/planning";
 import { invalidateChangedApprovalRequests, reconcileApprovalRequests } from "@/lib/approvals";
@@ -139,14 +140,22 @@ export default function WorkflowBuilder({ visible = true, focusRun, onFocusRunHa
   const handledFocusNonce = useRef("");
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      const result = loadDrafts();
-      setDrafts(result.drafts);
-      setCanWriteStorage(result.canWrite);
-      setStorageError(result.issue ?? "");
+    let active = true;
+    loadWorkspace().then(({ drafts: remoteDrafts, migrated }) => {
+      if (!active) return;
+      setDrafts(remoteDrafts);
+      setCanWriteStorage(true);
+      setStorageError(migrated ? "Imported " + migrated + " existing browser draft(s) into SQLite. Original browser data was left intact." : "");
       setIsStorageReady(true);
-    }, 0);
-    return () => window.clearTimeout(timer);
+    }).catch((error: unknown) => {
+      if (!active) return;
+      const local = loadDrafts();
+      setDrafts(local.drafts);
+      setCanWriteStorage(false);
+      setStorageError(error instanceof Error ? error.message + " Showing the untouched browser-local recovery copy; reconnect the backend before saving." : "Backend unavailable. Browser-local recovery copy is read-only.");
+      setIsStorageReady(true);
+    });
+    return () => { active = false; };
   }, []);
 
   const validation = useMemo(() => plan ? validateWorkflow(plan) : null, [plan]);
@@ -240,34 +249,35 @@ export default function WorkflowBuilder({ visible = true, focusRun, onFocusRunHa
     updatePlan((current) => ({ ...current, steps: ordered.steps }));
   }
 
-  function commitDrafts(next: WorkflowPlan[], success: string) {
+  async function commitDrafts(next: WorkflowPlan[], success: string): Promise<boolean> {
     if (!canWriteStorage) {
-      setStorageError("Saving is paused because stored data could not be read safely. Your existing data has not been changed.");
+      setStorageError("Backend is not connected. Your recovery copy is read-only until SQLite is available.");
       return false;
     }
     try {
-      persistDrafts(next);
-      const result = loadDrafts();
-      setDrafts(result.drafts);
-      setCanWriteStorage(result.canWrite);
-      setStorageError(result.issue ?? "");
+      const nextIds = new Set(next.map((draft) => draft.id));
+      for (const draft of next) await saveRemoteWorkflow(draft);
+      for (const previous of drafts) if (!nextIds.has(previous.id)) await deleteRemoteWorkflow(previous.id);
+      try { persistDrafts(next); } catch (error) {
+        if (!(error instanceof WorkflowStorageError)) throw error;
+        setStorageError("Saved to SQLite. The browser recovery copy could not be refreshed; its existing data was left untouched.");
+      }
+      setDrafts(next);
       setMessage(success);
       return true;
     } catch (error) {
-      setStorageError(error instanceof WorkflowStorageError ? error.message : "Could not update browser storage.");
+      setStorageError(error instanceof Error ? error.message : "Could not save to the SQLite backend.");
       return false;
     }
   }
 
-  function saveDraft() {
+  async function saveDraft() {
     if (!plan) return;
-    const latest = loadDrafts();
-    if (!latest.canWrite) {
-      setStorageError(latest.issue ?? "Saved data cannot be safely updated.");
-      setCanWriteStorage(false);
+    if (!canWriteStorage) {
+      setStorageError("Backend is not connected. Reconnect SQLite before saving; your local recovery data remains untouched.");
       return;
     }
-    const existing = latest.drafts.find((draft) => draft.id === plan.id);
+    const existing = drafts.find((draft) => draft.id === plan.id);
     const baseline = savedSnapshot ? JSON.parse(savedSnapshot) as WorkflowPlan : null;
     if (existing && (!baseline || draftContentForConflict(existing) !== draftContentForConflict(baseline))) {
       setStorageError("A saved workflow with this ID changed since it was loaded. Reload it before saving to avoid overwriting newer edits.");
@@ -281,8 +291,8 @@ export default function WorkflowBuilder({ visible = true, focusRun, onFocusRunHa
       ...plan, executionRuns: mergeExecutionRuns(existing?.executionRuns, plan.executionRuns),
       status: "draft" as const, updatedAt: new Date().toISOString(),
     };
-    const next = existing ? latest.drafts.map((draft) => draft.id === updated.id ? updated : draft) : [updated, ...latest.drafts];
-    if (commitDrafts(next, "Workflow draft saved locally.")) {
+    const next = existing ? drafts.map((draft) => draft.id === updated.id ? updated : draft) : [updated, ...drafts];
+    if (await commitDrafts(next, "Workflow draft saved to SQLite.")) {
       setPlan(updated);
       setName(updated.name);
       setSavedSnapshot(JSON.stringify(updated));
@@ -320,21 +330,14 @@ export default function WorkflowBuilder({ visible = true, focusRun, onFocusRunHa
     setMessage("Duplicate created as a new unsaved draft. Save it to add it to the list.");
   }
 
-  function deleteDraft(draft: WorkflowPlan) {
+  async function deleteDraft(draft: WorkflowPlan) {
     if (plan?.id === draft.id && !confirmDiscard("deleting this workflow")) return;
     if (!window.confirm(`Delete the saved draft “${draft.name}”? This cannot be undone.`)) return;
-    const latest = loadDrafts();
-    if (!latest.canWrite) {
-      setStorageError(latest.issue ?? "Saved data cannot be safely updated.");
-      setCanWriteStorage(false);
+    if (!drafts.some((item) => item.id === draft.id)) {
+      setMessage("This workflow was already removed from SQLite.");
       return;
     }
-    if (!latest.drafts.some((item) => item.id === draft.id)) {
-      setDrafts(latest.drafts);
-      setMessage("This workflow was already removed from saved drafts.");
-      return;
-    }
-    if (commitDrafts(latest.drafts.filter((item) => item.id !== draft.id), `Deleted “${draft.name}”.`)) {
+    if (await commitDrafts(drafts.filter((item) => item.id !== draft.id), `Deleted “${draft.name}” from SQLite.`)) {
       if (plan?.id === draft.id) {
         setPlan(null); setName(""); setInstruction(""); setAnswerDrafts({}); setSavedSnapshot(null); setPlannerState("idle");
         setFocusedRunId(""); setFocusedRunToken("");
@@ -349,25 +352,25 @@ export default function WorkflowBuilder({ visible = true, focusRun, onFocusRunHa
 
   const inputErrors = (step: WorkflowStep) => validation?.errors.filter((issue) => issue.stepId === step.id && issue.inputKey !== undefined) ?? [];
 
-  function changeExecutionRuns(executionRuns: NonNullable<WorkflowPlan["executionRuns"]>) {
+  async function changeExecutionRuns(executionRuns: NonNullable<WorkflowPlan["executionRuns"]>) {
     updatePlan((current) => ({ ...current, executionRuns }));
     if (!plan) return;
     try {
-      const saved = persistExecutionRuns(plan.id, executionRuns);
-      if (!saved) return;
-      setPlan((current) => current?.id === saved.id ? { ...current, executionRuns: saved.executionRuns, updatedAt: saved.updatedAt } : current);
-      setDrafts((current) => current.map((draft) => draft.id === saved.id ? saved : draft));
+      const updated = { ...plan, executionRuns, updatedAt: new Date().toISOString() };
+      await saveExecutionRuns(updated);
+      const next = drafts.map((draft) => draft.id === updated.id ? updated : draft);
+      setDrafts(next);
+      setPlan((current) => current?.id === updated.id ? updated : current);
       setSavedSnapshot((current) => {
         if (!current) return current;
         try {
           const baseline = JSON.parse(current) as WorkflowPlan;
-          return baseline.id === saved.id ? JSON.stringify({ ...baseline, executionRuns: saved.executionRuns, updatedAt: saved.updatedAt }) : current;
-        } catch {
-          return current;
-        }
+          return baseline.id === updated.id ? JSON.stringify({ ...baseline, executionRuns, updatedAt: updated.updatedAt }) : current;
+        } catch { return current; }
       });
+      try { persistDrafts(next); } catch { /* SQLite is authoritative; preserve the old recovery copy. */ }
     } catch (error) {
-      setStorageError(error instanceof WorkflowStorageError ? error.message : "Execution history could not be saved locally.");
+      setStorageError(error instanceof Error ? error.message : "Execution history could not be saved to SQLite.");
     }
   }
 
