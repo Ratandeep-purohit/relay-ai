@@ -4,6 +4,10 @@ import type { ExecutionRun } from "@/lib/execution/types";
 const API_BASE = (process.env.NEXT_PUBLIC_RELAY_API_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");
 
 interface WorkflowRecord { id: string; version: number; workflow: WorkflowPlan }
+
+// Preserve the version observed when the workspace was loaded. Saves must use
+// that version instead of fetching the latest and silently overwriting edits.
+const workflowVersions = new Map<string, number>();
 interface RunRecord { id: string; workflow_id: string; updated_at: string; run: ExecutionRun }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -36,22 +40,30 @@ export async function listWorkflows(): Promise<WorkflowPlan[]> {
     records.push(...page);
     if (page.length < 200) break;
   }
+  for (const record of records) workflowVersions.set(record.id, record.version);
   return records.map((record) => record.workflow);
 }
 
 export async function saveWorkflow(workflow: WorkflowPlan): Promise<void> {
-  let current: WorkflowRecord | null = null;
-  try {
-    current = await request<WorkflowRecord>("/api/v1/workflows/" + encodeURIComponent(workflow.id));
-  } catch (error) {
-    if (!(error instanceof Error) || !error.message.includes("Workflow not found")) throw error;
+  let expectedVersion = workflowVersions.get(workflow.id);
+  if (expectedVersion === undefined) {
+    try {
+      const current = await request<WorkflowRecord>("/api/v1/workflows/" + encodeURIComponent(workflow.id));
+      expectedVersion = current.version;
+      workflowVersions.set(workflow.id, current.version);
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes("Workflow not found")) throw error;
+    }
   }
-  if (!current) {
-    await request<WorkflowRecord>("/api/v1/workflows", { method: "POST", body: JSON.stringify({ workflow }) });
+
+  if (expectedVersion === undefined) {
+    const created = await request<WorkflowRecord>("/api/v1/workflows", { method: "POST", body: JSON.stringify({ workflow }) });
+    workflowVersions.set(workflow.id, created.version);
   } else {
-    await request<WorkflowRecord>("/api/v1/workflows/" + encodeURIComponent(workflow.id), {
-      method: "PUT", body: JSON.stringify({ workflow, expected_version: current.version }),
+    const updated = await request<WorkflowRecord>("/api/v1/workflows/" + encodeURIComponent(workflow.id), {
+      method: "PUT", body: JSON.stringify({ workflow, expected_version: expectedVersion }),
     });
+    workflowVersions.set(workflow.id, updated.version);
   }
   await syncWorkflowRuns(workflow.id, workflow.executionRuns ?? []);
 }
